@@ -1,0 +1,27 @@
+# Go builds and test output
+/gh-triage
+/gh-triage.exe
+/bin/
+/dist/
+*.test
+/coverage.out
+/coverage.html
+*.prof
+
+# Local settings and credentials. Keep safe templates trackable.
+.env
+.env.*
+!.env.example
+!.env.sample
+.envrc
+.netrc
+/config.toml
+**/gh-triage/config.toml
+*.local.toml
+*.pem
+*.key
+
+# Local diagnostics and OS files
+/logs/
+*.log
+.DS_Store
