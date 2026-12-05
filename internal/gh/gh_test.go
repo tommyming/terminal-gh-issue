@@ -29,11 +29,21 @@ func TestParseURL(t *testing.T) {
 		{"https://github.com/o/r/issues/9#issuecomment-123", Ref{"o", "r", 9, false}, nil},
 		{"https://github.com/o/r/issues/9?tparam=1", Ref{"o", "r", 9, false}, nil},
 		{"  https://github.com/o-name/r.with.dot_x/issues/3  ", Ref{"o-name", "r.with.dot_x", 3, false}, nil},
+		{"https://github.com/o/r/pull/45/files", Ref{"o", "r", 45, true}, nil},
+		{"https://github.com/o/r/pull/45/commits", Ref{"o", "r", 45, true}, nil},
+		{"https://github.com/o/r/pull/45/commits/0123456789abcdef", Ref{"o", "r", 45, true}, nil},
+		{"https://github.com/o/r/pull/45/checks", Ref{"o", "r", 45, true}, nil},
 
 		{"https://gitlab.com/o/r/issues/1", Ref{}, ErrNotGitHub},
+		{"https://gitlab.com/group/sub/repo/-/issues/1", Ref{}, ErrNotGitHub},
+		{"https://gitlab.com/group/repo/-/merge_requests/12", Ref{}, ErrNotGitHub},
 		{"https://ghe.corp.example/o/r/issues/1", Ref{}, ErrNotGitHub},
+		{"https://ghe.corp.example:8443/o/r/issues/1", Ref{}, ErrNotGitHub},
 		{"https://github.com/o/r", Ref{}, ErrMalformed},
 		{"https://github.com/o/r/pulls/1", Ref{}, ErrMalformed},
+		{"https://www.github.com/o/r/pulls/1", Ref{}, ErrMalformed},
+		{"https://www.github.com/o/r/issues/0", Ref{}, ErrMalformed},
+		{"https://github.com/o/r/issues/45/files", Ref{}, ErrMalformed},
 		{"https://github.com/o/r/issues/0", Ref{}, ErrMalformed},
 		{"https://github.com/o/r/issues/999999999999999999999999", Ref{}, ErrMalformed},
 		{"https://github.com/o/../issues/1", Ref{}, ErrMalformed},
@@ -76,6 +86,8 @@ func TestSanitize(t *testing.T) {
 		{"\x1b[38;2;1;2;3m\x1b[0mcolor", "color"},
 		{"\x1b]52;c;unterminated", ""},
 		{"\x1b]52;c;cancel\x1b[0mrest", "rest"},
+		{"hi\x1b[38;2;1;2;3", "hi"},
+		{"\x1b[123\x1b[0mok", "ok"},
 		// Lone control bytes and lone CR are dropped too.
 		{"\x01\x02", ""},
 		{"a\rb", "ab"},
@@ -201,17 +213,117 @@ func TestFetch(t *testing.T) {
 			t.Errorf("missing headers: %v", h)
 		}
 	}
+
+	t.Run("transferred issue updates Ref and fetches canonical subresources", func(t *testing.T) {
+		mux := http.NewServeMux()
+		var paths []string
+		mux.HandleFunc("/repos/old/repo/issues/1", func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			http.Redirect(w, r, "/repos/new/repo/issues/42", http.StatusMovedPermanently)
+		})
+		mux.HandleFunc("/repos/new/repo/issues/42", func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			fmt.Fprint(w, `{"number":42,"title":"Moved","state":"open","user":{"login":"alice"},"created_at":"2026-11-02T10:00:00Z","body":"hi","html_url":"https://github.com/new/repo/issues/42"}`)
+		})
+		mux.HandleFunc("/repos/new/repo/issues/42/comments", func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			fmt.Fprint(w, `[]`)
+		})
+		mux.HandleFunc("/repos/new/repo/issues/42/timeline", func(w http.ResponseWriter, r *http.Request) {
+			paths = append(paths, r.URL.Path)
+			fmt.Fprint(w, `[]`)
+		})
+		srv := httptest.NewServer(mux)
+		defer srv.Close()
+		client := &Client{BaseURL: srv.URL, HTTP: srv.Client()}
+		iss, err := client.Fetch(context.Background(), Ref{Owner: "old", Repo: "repo", Number: 1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantRef := Ref{Owner: "new", Repo: "repo", Number: 42}
+		if iss.Ref != wantRef || iss.URL != "https://github.com/new/repo/issues/42" {
+			t.Fatalf("ref=%+v url=%q", iss.Ref, iss.URL)
+		}
+		wantPaths := []string{"/repos/old/repo/issues/1", "/repos/new/repo/issues/42", "/repos/new/repo/issues/42/comments", "/repos/new/repo/issues/42/timeline"}
+		if !reflect.DeepEqual(paths, wantPaths) {
+			t.Errorf("paths = %v, want %v", paths, wantPaths)
+		}
+	})
+
+	t.Run("pagination stops at maxPages and marks truncation", func(t *testing.T) {
+		old := maxPages
+		maxPages = 2
+		defer func() { maxPages = old }()
+		var srv *httptest.Server
+		mux := http.NewServeMux()
+		mux.HandleFunc("/repos/o/r/issues/1", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `{"number":1,"title":"Big","state":"open","user":{"login":"a"},"created_at":"2026-11-02T10:00:00Z","html_url":"https://github.com/o/r/issues/1"}`)
+		})
+		mux.HandleFunc("/repos/o/r/issues/1/comments", func(w http.ResponseWriter, r *http.Request) {
+			p := r.URL.Query().Get("page")
+			switch p {
+			case "":
+				w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/issues/1/comments?page=2>; rel="next"`, srv.URL))
+			case "2":
+				w.Header().Set("Link", fmt.Sprintf(`<%s/repos/o/r/issues/1/comments?page=3>; rel="next"`, srv.URL))
+			case "3":
+				t.Error("fetched page beyond maxPages")
+			}
+			fmt.Fprint(w, `[{"user":{"login":"a"},"created_at":"2026-11-02T11:00:00Z","body":"c"}]`)
+		})
+		mux.HandleFunc("/repos/o/r/issues/1/timeline", func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `[]`)
+		})
+		srv = httptest.NewServer(mux)
+		defer srv.Close()
+		iss, err := (&Client{BaseURL: srv.URL, HTTP: srv.Client()}).Fetch(context.Background(), Ref{Owner: "o", Repo: "r", Number: 1}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(iss.Comments) != 2 || !iss.CommentsTruncated || iss.TimelineTruncated {
+			t.Errorf("comments=%d trunc=%v timelineTrunc=%v", len(iss.Comments), iss.CommentsTruncated, iss.TimelineTruncated)
+		}
+	})
 }
 
 func TestFetchErrors(t *testing.T) {
-	t.Run("primary rate limit", func(t *testing.T) {
+	t.Run("primary rate limit unauthenticated", func(t *testing.T) {
 		c, _ := fakeServer(t, http.StatusForbidden)
+		c.Token = ""
 		_, err := c.Fetch(context.Background(), Ref{"o", "r", 1, false}, nil)
 		var e *Error
-		if !errors.As(err, &e) || e.RateLimit == nil || !e.RateLimit.Reset.Equal(time.Unix(1800000000, 0)) || e.RateLimit.RetryAfter != 30*time.Second {
+		if !errors.As(err, &e) || e.RateLimit == nil || e.RateLimit.Authenticated || !e.RateLimit.Reset.Equal(time.Unix(1800000000, 0)) || e.RateLimit.RetryAfter != 30*time.Second {
 			t.Fatalf("got %v", err)
 		}
 		if msg := e.Error(); !strings.Contains(msg, "rate limit") || !strings.Contains(msg, "GITHUB_TOKEN") || !strings.Contains(msg, time.Unix(1800000000, 0).Local().Format("15:04")) {
+			t.Errorf("message = %q", msg)
+		}
+	})
+	t.Run("primary rate limit authenticated omits GITHUB_TOKEN hint", func(t *testing.T) {
+		c, _ := fakeServer(t, http.StatusForbidden)
+		_, err := c.Fetch(context.Background(), Ref{"o", "r", 1, false}, nil)
+		var e *Error
+		if !errors.As(err, &e) || e.RateLimit == nil || !e.RateLimit.Authenticated {
+			t.Fatalf("got %v", err)
+		}
+		if msg := e.Error(); strings.Contains(msg, "GITHUB_TOKEN") || !strings.Contains(msg, "Wait for the rate limit window to reset") {
+			t.Errorf("message = %q", msg)
+		}
+	})
+	t.Run("zero reset epoch falls back to Retry-After", func(t *testing.T) {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("X-RateLimit-Remaining", "0")
+			w.Header().Set("X-RateLimit-Reset", "0")
+			w.Header().Set("Retry-After", "45")
+			w.WriteHeader(http.StatusForbidden)
+		}))
+		defer srv.Close()
+		_, err := (&Client{BaseURL: srv.URL, HTTP: srv.Client()}).Fetch(context.Background(), Ref{"o", "r", 1, false}, nil)
+		var e *Error
+		if !errors.As(err, &e) || e.RateLimit == nil || !e.RateLimit.Reset.IsZero() || e.RateLimit.RetryAfter != 45*time.Second {
+			t.Fatalf("got %v", err)
+		}
+		if msg := e.Error(); !strings.Contains(msg, "retry in 45s") {
 			t.Errorf("message = %q", msg)
 		}
 	})

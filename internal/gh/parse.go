@@ -24,11 +24,12 @@ var (
 	ErrMalformed = errors.New("not a GitHub issue or pull request URL")
 )
 
-// Scheme and "www." are optional, the path may continue past the number
-// ("/", "?tparam=", "#issuecomment-…"), and the host is case-insensitive.
+// Scheme and "www." are optional, PR URLs may include tab subpaths
+// ("/files", "/commits", "/checks"), the path may continue with "/", query, or
+// fragment, and the host is case-insensitive.
 var (
-	issueURL = regexp.MustCompile(`^(?i:https?://)?(?i:www\.)?(?i:github\.com)/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/(?i:(issues|pull))/([1-9][0-9]*)/?(?:[?#][^\s]*)?$`)
-	anyHost  = regexp.MustCompile(`^(?i:https?://)?([^\s/:#?]+)/[^\s/:#?]+/[^\s/:#?]+/[^\s/:#?]+/[0-9]+`)
+	issueURL = regexp.MustCompile(`^(?i:https?://)?(?i:www\.)?(?i:github\.com)/([A-Za-z0-9-]+)/([A-Za-z0-9._-]+)/(?i:(issues|pull))/([1-9][0-9]*)(?i:(/(?:files|checks|commits(?:/[0-9a-fA-F]{7,40})?))?)?/?(?:[?#][^\s]*)?$`)
+	anyHost  = regexp.MustCompile(`^(?i:https?://)?([^\s/?#]+)/(?:[^\s/?#]+/)+(?i:(?:issues|pull|merge_requests))/[0-9]+`)
 )
 
 // ParseURL extracts the issue or pull request a URL refers to.
@@ -36,16 +37,26 @@ func ParseURL(s string) (Ref, error) {
 	s = strings.TrimSpace(s)
 	m := issueURL.FindStringSubmatch(s)
 	if m == nil {
-		if h := anyHost.FindStringSubmatch(s); h != nil && !strings.EqualFold(h[1], "github.com") {
-			return Ref{}, ErrNotGitHub
+		if h := anyHost.FindStringSubmatch(s); h != nil {
+			host := strings.ToLower(h[1])
+			if i := strings.IndexByte(host, ':'); i >= 0 {
+				host = host[:i]
+			}
+			if host != "github.com" && host != "www.github.com" {
+				return Ref{}, ErrNotGitHub
+			}
 		}
+		return Ref{}, ErrMalformed
+	}
+	isPR := strings.EqualFold(m[3], "pull")
+	if !isPR && m[5] != "" {
 		return Ref{}, ErrMalformed
 	}
 	n, err := strconv.Atoi(m[4])
 	if err != nil || m[2] == "." || m[2] == ".." {
 		return Ref{}, ErrMalformed
 	}
-	return Ref{Owner: m[1], Repo: m[2], Number: n, IsPR: strings.EqualFold(m[3], "pull")}, nil
+	return Ref{Owner: m[1], Repo: m[2], Number: n, IsPR: isPR}, nil
 }
 
 // Short is "owner/repo#123", the form used in status messages.

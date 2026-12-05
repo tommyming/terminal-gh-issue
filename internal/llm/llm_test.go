@@ -12,6 +12,7 @@ import (
 	"sync"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/tommyming/terminal-gh-issue/internal/config"
 	"github.com/tommyming/terminal-gh-issue/internal/gh"
@@ -186,6 +187,8 @@ func TestStreamOpenAI(t *testing.T) {
 		{"model not found", http.StatusNotFound, `{"error":{"message":"model 'x' not found","type":"api_error"}}`, HTTP, 404, "model 'x' not found", false},
 		{"rate limited", http.StatusTooManyRequests, `{"error":{"message":"Rate limit reached","type":"rate_limit"}}`, RateLimit, 429, "Rate limit reached", false},
 		{"non-JSON error", http.StatusBadGateway, "<html>bad gateway</html>", HTTP, 502, "bad gateway", false},
+		{"error code classifies auth mid-stream", http.StatusOK, "data: {\"error\":{\"message\":\"bad key\",\"type\":\"invalid_request_error\",\"code\":\"invalid_api_key\"}}\n\n", Auth, 0, "bad key", false},
+		{"error code classifies quota mid-stream", http.StatusOK, "data: {\"error\":{\"message\":\"no quota\",\"type\":\"api_error\",\"code\":\"insufficient_quota\"}}\n\n", RateLimit, 0, "no quota", false},
 		{"error mid-stream", http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\ndata: {\"error\":{\"message\":\"boom\",\"type\":\"server_error\"}}\n\n", HTTP, 0, "boom", true},
 		{"truncated stream", http.StatusOK, "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n", Protocol, 0, "ended before it was complete", true},
 		{"garbage", http.StatusOK, "data: <html>\n\n", Protocol, 0, "unreadable", false},
@@ -219,6 +222,48 @@ func TestStreamOpenAI(t *testing.T) {
 		var nc NotConfiguredError
 		if !errors.As(err, &nc) {
 			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("truncate preserves valid UTF-8", func(t *testing.T) {
+		got := truncate(strings.Repeat("中", 250), 200)
+		if !utf8.ValidString(got) || utf8.RuneCountInString(got) != 201 {
+			t.Fatalf("invalid truncated UTF-8: valid=%v runes=%d", utf8.ValidString(got), utf8.RuneCountInString(got))
+		}
+	})
+
+	t.Run("stream timeout delivers terminal Err event", func(t *testing.T) {
+		release := make(chan struct{})
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "text/event-stream")
+			w.WriteHeader(http.StatusOK)
+			fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n")
+			if f, ok := w.(http.Flusher); ok {
+				f.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-release:
+			}
+		}))
+		defer close(release)
+		defer srv.Close()
+
+		ctx, cancel := context.WithTimeout(context.Background(), 150*time.Millisecond)
+		defer cancel()
+		c := cfg
+		c.BaseURL = srv.URL + "/v1"
+		ch, err := Stream(ctx, c, "sys", "user")
+		if err != nil {
+			t.Fatal(err)
+		}
+		var last Event
+		for ev := range ch {
+			last = ev
+		}
+		var e *Error
+		if !errors.As(last.Err, &e) || e.Kind != Network || !strings.Contains(e.Msg, "timed out") {
+			t.Fatalf("expected timeout error event, got %+v", last)
 		}
 	})
 }

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"charm.land/bubbles/v2/cursor"
 	tea "charm.land/bubbletea/v2"
@@ -277,8 +278,9 @@ func TestInputValidationAndSubmit(t *testing.T) {
 	if h.m.cur == nil || h.m.inputFocus || h.m.inputErr != "" || h.m.input.Value() != issueURL {
 		t.Errorf("not loaded: cur %v, focus %v, err %q", h.m.cur, h.m.inputFocus, h.m.inputErr)
 	}
-	// Re-entering the same URL uses the cache.
+	// Re-entering the same URL (even with different case) uses the cache.
 	h.send(key("tab"))
+	h.m.input.SetValue("https://github.com/O/R/issues/1")
 	h.send(key("enter"))
 	if f.ghHits != 3 {
 		t.Errorf("refetched: %d GitHub hits", f.ghHits)
@@ -453,15 +455,20 @@ func TestTriageStreamingAndFailures(t *testing.T) {
 		}
 	})
 
-	t.Run("rejected key blocks on the user", func(t *testing.T) {
+	t.Run("rejected key blocks on the user with auth failure hint", func(t *testing.T) {
 		f := newFake(t)
 		f.llmStatus = 401
 		h := newHarness(t, f, Options{Ref: ref()}, f.llmConfig)
 		h.start()
 		h.send(key("2"))
 		s := h.m.View().ProgramStatus
-		if h.m.triageState != triageBlocked || s.State != tea.ProgramStateBlocked || s.Kind != tea.ProgramStatusKindAuth || !strings.Contains(s.Message, "401") {
+		text := h.text()
+		if h.m.triageState != triageBlocked || s.State != tea.ProgramStateBlocked || s.Kind != tea.ProgramStatusKindAuth ||
+			!strings.Contains(s.Message, "authentication failed") || !strings.Contains(s.Message, "401") {
 			t.Errorf("state %v, status %+v", h.m.triageState, s)
+		}
+		if !strings.Contains(text, "authentication failed") || strings.Contains(text, "is not configured") {
+			t.Errorf("401 should show auth failure hint, not unconfigured:\n%s", text)
 		}
 	})
 
@@ -759,6 +766,36 @@ func TestFetchErrorsAndQuit(t *testing.T) {
 		}
 		if h.m.View().ProgramResume != nil {
 			t.Error("resume reported without an issue")
+		}
+	})
+
+	t.Run("github 401 is a credential wait and authenticated rate limit is error", func(t *testing.T) {
+		f := newFake(t)
+		f.ghStatus = 401
+		h := newHarness(t, f, Options{Ref: ref()}, f.llmConfig)
+		h.start()
+		s := h.m.View().ProgramStatus
+		if s.State != tea.ProgramStateBlocked || s.Kind != tea.ProgramStatusKindAuth || !strings.Contains(h.text(), "gh auth login") {
+			t.Fatalf("401 status %+v\n%s", s, h.text())
+		}
+
+		f2 := newFake(t)
+		f2.ghClient.Token = "tok"
+		f2.ghStatus = 403
+		h2 := newHarness(t, f2, Options{Ref: ref()}, f2.llmConfig)
+		h2.start()
+		if s2 := h2.m.View().ProgramStatus; s2.State != tea.ProgramStateError {
+			t.Fatalf("authenticated rate limit should report error, got %+v", s2)
+		}
+	})
+
+	t.Run("OSC 7501 status message is capped at 2048 valid UTF-8 bytes", func(t *testing.T) {
+		f := newFake(t)
+		h := newHarness(t, f, Options{Ref: ref()}, f.llmConfig)
+		h.m.fetchErr = &gh.Error{StatusCode: 500, Message: strings.Repeat("中", 1000)}
+		s := h.m.View().ProgramStatus
+		if len(s.Message) > maxStatusMessageBytes || !utf8.ValidString(s.Message) || !strings.HasSuffix(s.Message, "…") {
+			t.Fatalf("status message len=%d valid=%v", len(s.Message), utf8.ValidString(s.Message))
 		}
 	})
 

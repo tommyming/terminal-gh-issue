@@ -67,8 +67,10 @@ type Issue struct {
 	Labels    []string
 	Body      string
 	URL       string // canonical web URL
-	Comments  []Comment
-	Timeline  []Event
+	Comments          []Comment
+	Timeline          []Event
+	CommentsTruncated bool // pagination stopped at maxPages
+	TimelineTruncated bool // pagination stopped at maxPages
 }
 
 type Comment struct {
@@ -112,7 +114,9 @@ func (c *Client) Fetch(ctx context.Context, ref Ref, done func(completed, total 
 	done(1, 3)
 
 	issue := raw.issue(ref)
-	err := c.eachPage(ctx, base+"/comments?per_page=100", func(p json.RawMessage) error {
+	// Use the canonical repo/number after any redirect (transferred issue or renamed repo).
+	canonBase := fmt.Sprintf("/repos/%s/%s/issues/%d", issue.Ref.Owner, issue.Ref.Repo, issue.Ref.Number)
+	trunc, err := c.eachPage(ctx, canonBase+"/comments?per_page=100", func(p json.RawMessage) error {
 		var a apiComment
 		if err := json.Unmarshal(p, &a); err != nil {
 			return err
@@ -123,9 +127,10 @@ func (c *Client) Fetch(ctx context.Context, ref Ref, done func(completed, total 
 	if err != nil {
 		return nil, err
 	}
+	issue.CommentsTruncated = trunc
 	done(2, 3)
 
-	err = c.eachPage(ctx, base+"/timeline?per_page=100", func(p json.RawMessage) error {
+	trunc, err = c.eachPage(ctx, canonBase+"/timeline?per_page=100", func(p json.RawMessage) error {
 		var a apiEvent
 		if err := json.Unmarshal(p, &a); err != nil {
 			return err
@@ -138,6 +143,7 @@ func (c *Client) Fetch(ctx context.Context, ref Ref, done func(completed, total 
 	if err != nil {
 		return nil, err
 	}
+	issue.TimelineTruncated = trunc
 	done(3, 3)
 	return issue, nil
 }
@@ -151,8 +157,9 @@ type Error struct {
 
 // RateLimit says when GitHub will accept requests again.
 type RateLimit struct {
-	Reset      time.Time     // when the window resets, if GitHub said
-	RetryAfter time.Duration // how long to wait, if GitHub said
+	Reset         time.Time     // when the window resets, if GitHub said
+	RetryAfter    time.Duration // how long to wait, if GitHub said
+	Authenticated bool          // the request already carried a token
 }
 
 func (e *Error) Error() string {
@@ -169,13 +176,17 @@ func (e *Error) Error() string {
 }
 
 func (r RateLimit) hint() string {
+	advice := ". Set GITHUB_TOKEN for 5,000 requests per hour"
+	if r.Authenticated {
+		advice = ". Wait for the rate limit window to reset"
+	}
 	switch {
 	case !r.Reset.IsZero():
-		return fmt.Sprintf("; it resets at %s. Set GITHUB_TOKEN for 5,000 requests per hour", r.Reset.Local().Format("15:04"))
+		return fmt.Sprintf("; it resets at %s%s", r.Reset.Local().Format("15:04"), advice)
 	case r.RetryAfter > 0:
-		return fmt.Sprintf("; retry in %s. Set GITHUB_TOKEN for 5,000 requests per hour", r.RetryAfter.Round(time.Second))
+		return fmt.Sprintf("; retry in %s%s", r.RetryAfter.Round(time.Second), advice)
 	}
-	return ". Set GITHUB_TOKEN for 5,000 requests per hour"
+	return advice
 }
 
 // get performs one GET and returns the body of a 200 response.
@@ -212,12 +223,18 @@ func (c *Client) get(ctx context.Context, u string) (*http.Response, error) {
 		return resp, nil
 	}
 	defer resp.Body.Close()
-	return nil, responseError(resp)
+	return nil, responseError(resp, c.Token != "")
 }
 
 func sameOrigin(u, base *url.URL) bool {
 	return u.User == nil && u.Scheme == base.Scheme && strings.EqualFold(u.Host, base.Host)
 }
+
+const maxResponseBytes = 16 << 20 // 16 MiB per GitHub API response
+
+// maxPages caps comment and timeline pagination (20 * 100 = 2,000 items) so a
+// huge thread cannot exhaust an unauthenticated rate limit in one load.
+var maxPages = 20
 
 func (c *Client) getJSON(ctx context.Context, u string, v any) error {
 	resp, err := c.get(ctx, u)
@@ -225,7 +242,7 @@ func (c *Client) getJSON(ctx context.Context, u string, v any) error {
 		return err
 	}
 	defer resp.Body.Close()
-	if err := json.NewDecoder(resp.Body).Decode(v); err != nil {
+	if err := json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(v); err != nil {
 		return &Error{Message: "unexpected GitHub response: " + Sanitize(err.Error())}
 	}
 	return nil
@@ -233,41 +250,47 @@ func (c *Client) getJSON(ctx context.Context, u string, v any) error {
 
 var nextLink = regexp.MustCompile(`<([^>]+)>;\s*rel="next"`)
 
-// eachPage GETs a list endpoint and every page after it, calling fn with each
-// raw element.
-func (c *Client) eachPage(ctx context.Context, u string, fn func(json.RawMessage) error) error {
+// eachPage GETs a list endpoint and every page after it up to maxPages,
+// calling fn with each raw element. It reports whether additional pages were
+// skipped because of maxPages.
+func (c *Client) eachPage(ctx context.Context, u string, fn func(json.RawMessage) error) (bool, error) {
 	seen := map[string]bool{}
+	pages := 0
 	for u != "" {
+		if pages >= maxPages {
+			return true, nil
+		}
 		if seen[u] {
-			return &Error{Message: "GitHub pagination repeated a page"}
+			return false, &Error{Message: "GitHub pagination repeated a page"}
 		}
 		seen[u] = true
+		pages++
 		resp, err := c.get(ctx, u)
 		if err != nil {
-			return err
+			return false, err
 		}
 		var page []json.RawMessage
-		err = json.NewDecoder(resp.Body).Decode(&page)
+		err = json.NewDecoder(io.LimitReader(resp.Body, maxResponseBytes)).Decode(&page)
 		next := ""
 		if m := nextLink.FindStringSubmatch(resp.Header.Get("Link")); m != nil {
 			next = m[1]
 		}
 		resp.Body.Close()
 		if err != nil {
-			return &Error{Message: "unexpected GitHub response: " + Sanitize(err.Error())}
+			return false, &Error{Message: "unexpected GitHub response: " + Sanitize(err.Error())}
 		}
 		for _, item := range page {
 			if err := fn(item); err != nil {
-				return err
+				return false, err
 			}
 		}
 		u = next
 	}
-	return nil
+	return false, nil
 }
 
 // responseError turns a non-200 response into an Error.
-func responseError(resp *http.Response) *Error {
+func responseError(resp *http.Response, authenticated bool) *Error {
 	e := &Error{StatusCode: resp.StatusCode}
 	var body struct {
 		Message string `json:"message"`
@@ -275,21 +298,21 @@ func responseError(resp *http.Response) *Error {
 	if err := json.NewDecoder(io.LimitReader(resp.Body, 64<<10)).Decode(&body); err == nil {
 		e.Message = Sanitize(body.Message)
 	}
-	e.RateLimit = rateLimit(resp)
+	e.RateLimit = rateLimit(resp, authenticated)
 	return e
 }
 
 // rateLimit reports whether GitHub refused the request for rate limiting: a
 // 429, or a 403 with no requests left in the current window. GitHub sends
 // x-ratelimit-reset for the primary limit and Retry-After for the secondary one.
-func rateLimit(resp *http.Response) *RateLimit {
+func rateLimit(resp *http.Response, authenticated bool) *RateLimit {
 	remaining := resp.Header.Get("X-RateLimit-Remaining")
 	if !(resp.StatusCode == http.StatusTooManyRequests ||
 		(resp.StatusCode == http.StatusForbidden && (remaining == "0" || resp.Header.Get("Retry-After") != ""))) {
 		return nil
 	}
-	rl := &RateLimit{}
-	if secs, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+	rl := &RateLimit{Authenticated: authenticated}
+	if secs, err := strconv.ParseInt(resp.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil && secs > 0 {
 		rl.Reset = time.Unix(secs, 0)
 	}
 	if secs, err := strconv.Atoi(resp.Header.Get("Retry-After")); err == nil && secs > 0 {
@@ -329,13 +352,19 @@ type apiIssue struct {
 }
 
 func (a apiIssue) issue(ref Ref) *Issue {
+	canonURL := webURL(a.HTMLURL, ref.URL())
+	if parsed, err := ParseURL(canonURL); err == nil {
+		ref = parsed
+	} else if a.Number > 0 {
+		ref.Number = a.Number
+	}
 	iss := &Issue{
 		Ref:       ref,
 		Title:     Sanitize(a.Title),
 		State:     Sanitize(a.State),
 		Body:      Sanitize(a.Body),
 		CreatedAt: a.CreatedAt,
-		URL:       webURL(a.HTMLURL, ref.URL()),
+		URL:       canonURL,
 	}
 	if a.User != nil {
 		iss.Author = Sanitize(a.User.Login)

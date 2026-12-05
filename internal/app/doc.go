@@ -169,7 +169,7 @@ func httpOnly(u string) bool {
 		strings.IndexFunc(u, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) < 0
 }
 
-var urlPattern = regexp.MustCompile("https?://[^\\s<>\"'`\\[\\]{}]+")
+var urlPattern = regexp.MustCompile("(?i:https?)://[^\\s<>\"'`{}]+")
 
 // knownURLs returns the Mode 2 link rule: a URL is clickable only if it
 // occurs in the fetched issue. Everything the model writes is shaped by
@@ -178,9 +178,14 @@ func knownURLs(iss *gh.Issue) func(string) bool {
 	set := map[string]bool{}
 	add := func(s string) {
 		for _, u := range urlPattern.FindAllString(s, -1) {
-			set[normalizeURL(trimPunctuation(u))] = true
+			trimmed := trimPunctuation(u)
+			set[normalizeURL(trimmed)] = true
+			if strings.Contains(trimmed, "&amp;") {
+				set[normalizeURL(strings.ReplaceAll(trimmed, "&amp;", "&"))] = true
+			}
 		}
 	}
+	add(iss.Title)
 	add(iss.Body)
 	add(iss.URL)
 	for _, c := range iss.Comments {
@@ -195,12 +200,16 @@ func knownURLs(iss *gh.Issue) func(string) bool {
 	return func(u string) bool { return httpOnly(u) && set[normalizeURL(u)] }
 }
 
-// trimPunctuation removes sentence punctuation and unbalanced closing
-// parentheses that a URL picked up from the Markdown around it.
+// trimPunctuation removes sentence punctuation, Markdown emphasis markers, and
+// unbalanced closing brackets/parentheses that a URL picked up from the
+// Markdown around it.
 func trimPunctuation(u string) string {
 	for {
-		v := strings.TrimRight(u, ".,;:!?")
+		v := strings.TrimRight(u, ".,;:!?*~")
 		if strings.HasSuffix(v, ")") && strings.Count(v, ")") > strings.Count(v, "(") {
+			v = v[:len(v)-1]
+		}
+		if strings.HasSuffix(v, "]") && strings.Count(v, "]") > strings.Count(v, "[") {
 			v = v[:len(v)-1]
 		}
 		if v == u {
@@ -212,6 +221,8 @@ func trimPunctuation(u string) string {
 
 func normalizeURL(u string) string {
 	if p, err := url.Parse(u); err == nil {
+		p.Scheme = strings.ToLower(p.Scheme)
+		p.Host = strings.ToLower(p.Host)
 		return p.String()
 	}
 	return u
@@ -388,19 +399,29 @@ func (m *Model) triageMarkdown() string {
 	return gh.Sanitize(m.triageText)
 }
 
-// blockedHint explains what to configure. Mode 2 shows it until the user
-// fixes the configuration and presses r.
+// blockedHint explains what to configure or fix. Mode 2 shows it until the
+// user fixes the configuration/credential and presses r.
 func (m *Model) blockedHint() string {
 	path := filepath.Join(config.Dir(), "config.toml")
 	var b strings.Builder
-	if m.cfgErr != nil {
+	switch {
+	case m.cfgErr != nil:
 		fmt.Fprintf(&b, "**⚠ The config file could not be read.**\n\n%s\n\n", m.cfgErr)
-	} else {
+		b.WriteString("Press `r` after changing it.\n")
+	case m.triageAuthErr:
+		b.WriteString("**⚠ AI triage authentication failed.**\n\n")
+		b.WriteString(m.triageMsg + "\n\n")
+		if env := config.KeyEnv(m.cfg.LLM.ProviderName()); env != "" {
+			fmt.Fprintf(&b, "Check `%s` (or `LLM_API_KEY` / `api_key` in `%s`), then press `r` to retry.\n", env, path)
+		} else {
+			fmt.Fprintf(&b, "Check your API key in `%s`, then press `r` to retry.\n", path)
+		}
+	default:
 		b.WriteString("**⚠ AI triage is not configured.**\n\n")
 		b.WriteString(m.triageMsg + ".\n\n")
 		fmt.Fprintf(&b, "Create `%s` with, for example:\n\n```toml\n%s```\n", path, config.Example)
-		b.WriteString("\nOr set `ANTHROPIC_API_KEY` and use `provider = \"anthropic\"`.\n")
+		b.WriteString("\nOr set `ANTHROPIC_API_KEY` and use `provider = \"anthropic\"`.\n\n")
+		b.WriteString("Press `r` after changing it.\n")
 	}
-	b.WriteString("\nPress `r` after changing it.\n")
 	return b.String()
 }

@@ -16,12 +16,12 @@ import (
 // child it starts, or the child could register a command that the terminal
 // later runs with the user's full rights.
 func ChildEnv() []string {
-	prefix := ansi.ProgramResumeTokenEnv + "="
 	env := make([]string, 0, len(os.Environ()))
 	for _, kv := range os.Environ() {
-		if !strings.HasPrefix(kv, prefix) {
-			env = append(env, kv)
+		if k, _, ok := strings.Cut(kv, "="); ok && strings.EqualFold(k, ansi.ProgramResumeTokenEnv) {
+			continue
 		}
+		env = append(env, kv)
 	}
 	return env
 }

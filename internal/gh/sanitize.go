@@ -41,10 +41,14 @@ func sequenceLen(s string) int {
 	switch s[0] {
 	case '[': // CSI: parameter and intermediate bytes, then a final byte
 		for i := 1; i < len(s); i++ {
+			if s[i] == 0x1b {
+				return i
+			}
 			if c := s[i]; c >= 0x40 && c <= 0x7e {
 				return i + 1
 			}
 		}
+		return len(s) // unterminated: drop the rest of the sequence
 	case ']', 'P', 'X', '^', '_': // OSC, DCS, SOS, PM, APC: ended by BEL or ESC \
 		for i := 1; i < len(s); i++ {
 			switch s[i] {

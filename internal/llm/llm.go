@@ -163,8 +163,22 @@ func Stream(ctx context.Context, cfg config.LLM, system, user string) (<-chan Ev
 		} else {
 			err = readOpenAI(resp.Body, emit)
 		}
+		if err == nil && ctx.Err() != nil {
+			err = ctx.Err()
+		}
 		if err != nil {
-			emit(Event{Err: err})
+			if errors.Is(err, context.DeadlineExceeded) || errors.Is(ctx.Err(), context.DeadlineExceeded) {
+				err = &Error{Kind: Network, Msg: "the LLM request timed out"}
+			}
+			// Deliver the terminal error even if ctx expired (for example,
+			// timeout) when the channel has room; never block a dead reader.
+			select {
+			case ch <- Event{Err: err}:
+			default:
+				if ctx.Err() == nil {
+					emit(Event{Err: err})
+				}
+			}
 		} else {
 			emit(Event{Done: true})
 		}
@@ -226,12 +240,15 @@ type apiError struct {
 
 // errorFrom classifies an error object from the wire.
 func errorFrom(e apiError, status int) *Error {
-	kind := HTTP // mid-stream: only the body's type says what went wrong
-	switch e.Type {
-	case "authentication_error", "permission_error", "invalid_api_key":
-		kind = Auth
-	case "overloaded_error", "rate_limit_error", "insufficient_quota":
-		kind = RateLimit
+	kind := HTTP // mid-stream: only the body's type/code says what went wrong
+	code, _ := e.Code.(string)
+	for _, tag := range []string{e.Type, code} {
+		switch tag {
+		case "authentication_error", "permission_error", "invalid_api_key":
+			kind = Auth
+		case "overloaded_error", "rate_limit_error", "rate_limit_exceeded", "insufficient_quota":
+			kind = RateLimit
+		}
 	}
 	if status != 0 { // with an HTTP status, the status wins
 		kind = HTTP
@@ -264,10 +281,11 @@ func responseError(resp *http.Response) *Error {
 }
 
 func truncate(s string, n int) string {
-	if len(s) <= n {
+	r := []rune(s)
+	if len(r) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return string(r[:n]) + "…"
 }
 
 func isJSONContentType(ct string) bool {

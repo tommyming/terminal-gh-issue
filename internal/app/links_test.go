@@ -229,8 +229,11 @@ func TestMarkdownControlEntitiesCannotBypassSanitization(t *testing.T) {
 
 func TestKnownURLs(t *testing.T) {
 	iss := &gh.Issue{
-		Body: "See [docs](https://a.example/x_(y)) and https://b.example/p.) now [mail](mailto:x@y.z) plus https://c.example/a?x=1#frag, ok.",
-		URL:  "https://github.com/o/r/issues/1",
+		Title: "Crash on https://title.example/issue",
+		Body: "See [docs](https://a.example/x_(y)) and https://b.example/p.) now [mail](mailto:x@y.z) plus " +
+			"https://c.example/a?x=1#frag, https://e.example/api?filter[status]=open, " +
+			"**https://f.example/bold**, HTTPS://G.EXAMPLE/Path, and https://h.example/q?a=1&amp;b=2 ok.",
+		URL: "https://github.com/o/r/issues/1",
 		Comments: []gh.Comment{
 			{Body: "<https://d.example/z>", URL: "https://github.com/o/r/issues/1#issuecomment-5"},
 		},
@@ -238,10 +241,15 @@ func TestKnownURLs(t *testing.T) {
 	}
 	allow := knownURLs(iss)
 	for u, want := range map[string]bool{
+		"https://title.example/issue":                    true,
 		"https://a.example/x_(y)":                        true,
 		"https://b.example/p":                            true,
 		"https://c.example/a?x=1#frag":                   true,
 		"https://d.example/z":                            true,
+		"https://e.example/api?filter[status]=open":      true,
+		"https://f.example/bold":                         true,
+		"https://g.example/Path":                         true,
+		"https://h.example/q?a=1&b=2":                    true,
 		"https://github.com/o/r/issues/1":                true,
 		"https://github.com/o/r/issues/1#issuecomment-5": true,
 		"https://github.com/o/other/issues/2":            true,

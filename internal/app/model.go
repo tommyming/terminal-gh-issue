@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"net/http"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -97,13 +98,14 @@ type Model struct {
 	fetchCancel context.CancelFunc
 	fetchDone   *atomic.Int32 // request groups completed, for OSC 7501 progress
 
-	triages      map[string]string // finished triage text by canonical URL
-	prompt       llm.Prompt
-	triageState  triageState
-	triageText   string
-	triageMsg    string
-	triageCancel context.CancelFunc
-	unseen       bool // a triage finished while Mode 2 was not showing
+	triages       map[string]string // finished triage text by normalized canonical URL
+	prompt        llm.Prompt
+	triageState   triageState
+	triageText    string
+	triageMsg     string
+	triageAuthErr bool // blocked because the provider rejected credentials (401/403), not missing config
+	triageCancel  context.CancelFunc
+	unseen        bool // a triage finished while Mode 2 was not showing
 
 	views   [2]view
 	dirty   [2]bool // content changed since the last layout
@@ -372,9 +374,11 @@ func (m *Model) submit() tea.Cmd {
 
 // ---------- loading ----------
 
+func cacheKey(u string) string { return strings.ToLower(u) }
+
 // load shows ref: from the cache when it was fetched before, else from GitHub.
 func (m *Model) load(ref gh.Ref, triage bool) tea.Cmd {
-	key := ref.URL()
+	key := cacheKey(ref.URL())
 	m.inputErr, m.sel = "", -1
 	m.startURL = "" // --mode=ai applies to the command-line URL only
 	m.stopWork()
@@ -387,7 +391,7 @@ func (m *Model) load(ref gh.Ref, triage bool) tea.Cmd {
 		return nil
 	}
 	m.cur, m.curKey, m.known = nil, "", nil
-	m.fetchErr, m.triageMsg, m.triageText = nil, "", ""
+	m.fetchErr, m.triageMsg, m.triageText, m.triageAuthErr = nil, "", "", false
 	m.triageState, m.prompt, m.unseen = triageNotRun, llm.Prompt{}, false
 	m.loading, m.reqShort = true, ref.Short()
 	id := m.workID
@@ -415,9 +419,10 @@ func (m *Model) fetched(msg fetchedMsg) (*Model, tea.Cmd) {
 		m.relayout()
 		return m, nil
 	}
-	// Index under the typed URL and under the canonical one: GitHub may
-	// answer /issues/N for what is really a pull request.
-	m.issues[msg.key], m.issues[msg.issue.URL] = msg.issue, msg.issue
+	// Index under the typed URL and under the canonical one (case-insensitive):
+	// GitHub may answer /issues/N for what is really a pull request, or redirect
+	// a transferred issue or differently cased owner/repo.
+	m.issues[msg.key], m.issues[cacheKey(msg.issue.URL)] = msg.issue, msg.issue
 	m.show(msg.issue)
 	m.mode = Issue
 	if wantTriage {
@@ -431,9 +436,9 @@ func (m *Model) show(iss *gh.Issue) {
 	m.cur, m.curKey = iss, iss.URL
 	m.known = knownURLs(iss)
 	m.input.SetValue(iss.URL)
-	m.fetchErr, m.triageMsg = nil, ""
+	m.fetchErr, m.triageMsg, m.triageAuthErr = nil, "", false
 	m.triageState, m.triageText = triageNotRun, ""
-	if text, ok := m.triages[m.curKey]; ok {
+	if text, ok := m.triages[cacheKey(m.curKey)]; ok {
 		m.triageState, m.triageText = triageDone, text
 	}
 	m.prompt, m.unseen = llm.Prompt{}, false
@@ -463,6 +468,7 @@ func (m *Model) startTriage() tea.Cmd {
 	}
 	m.sel = -1
 	m.triageText = ""
+	m.triageAuthErr = false
 	if m.cfgErr != nil {
 		m.block(m.cfgErr.Error())
 		return nil
@@ -513,14 +519,17 @@ func (m *Model) finishTriage(err error) (*Model, tea.Cmd) {
 	}
 	if err == nil {
 		m.triageState = triageDone
-		m.triages[m.curKey] = m.triageText
+		m.triageAuthErr = false
+		m.triages[cacheKey(m.curKey)] = m.triageText
 		m.unseen = m.mode != Triage
 	} else {
 		m.triageMsg = oneLine(gh.Sanitize(err.Error()))
 		m.triageState = triageFailed
+		m.triageAuthErr = false
 		var e *llm.Error
 		if errors.As(err, &e) && e.Kind == llm.Auth {
 			m.triageState = triageBlocked // the user must fix the credential
+			m.triageAuthErr = true
 		}
 	}
 	m.dirty[Triage] = true
@@ -777,8 +786,13 @@ func (m *Model) issueContent() string {
 func (m *Model) fetchErrorContent() string {
 	hint := "Press Tab to edit the URL."
 	var ghErr *gh.Error
-	if errors.As(m.fetchErr, &ghErr) && ghErr.RateLimit == nil && ghErr.StatusCode == 404 {
-		hint = "Check the URL. A private repository needs a token: set GITHUB_TOKEN."
+	if errors.As(m.fetchErr, &ghErr) && ghErr.RateLimit == nil {
+		switch ghErr.StatusCode {
+		case http.StatusUnauthorized:
+			hint = "Check or unset GITHUB_TOKEN, or run gh auth login."
+		case http.StatusNotFound:
+			hint = "Check the URL. A private repository needs a token: set GITHUB_TOKEN."
+		}
 	}
 	return styleError.Render("✗ Could not load "+m.reqShort) + "\n\n" +
 		m.fetchErr.Error() + "\n\n" + styleMeta.Render(hint)
