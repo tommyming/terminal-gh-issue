@@ -4,6 +4,7 @@ package app
 import (
 	"context"
 	"errors"
+	"math"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -110,6 +111,7 @@ type Model struct {
 	ticking bool
 
 	toast       string
+	toastID     uint64
 	quitting    bool
 	interrupted bool // quit while a fetch or a triage was running
 }
@@ -179,7 +181,7 @@ type (
 		llm.Event
 	}
 	openedMsg struct{ err error }
-	toastMsg  struct{}
+	toastMsg  struct{ id uint64 }
 	tickMsg   struct{}
 )
 
@@ -226,12 +228,13 @@ func (m *Model) update(msg tea.Msg) (*Model, tea.Cmd) {
 	case tickMsg:
 		return m.tick()
 	case toastMsg:
-		m.toast = ""
+		if msg.id == m.toastID {
+			m.toast = ""
+		}
 		return m, nil
 	case openedMsg:
 		if msg.err != nil {
-			m.toast = "Could not open the link: " + oneLine(msg.err.Error())
-			return m, toastTick()
+			return m, m.showToast("Could not open the link: " + oneLine(msg.err.Error()))
 		}
 		return m, nil
 	case tea.PasteMsg:
@@ -314,8 +317,7 @@ func (m *Model) key(k tea.KeyPressMsg) (*Model, tea.Cmd) {
 		return m, m.openSelected()
 	case "y":
 		if m.cur != nil {
-			m.toast = "Copied issue URL"
-			return m, tea.Batch(m.copy(m.cur.URL), toastTick())
+			return m, tea.Batch(m.copy(m.cur.URL), m.showToast("Copied issue URL"))
 		}
 	case "m":
 		m.mouse = !m.mouse
@@ -384,7 +386,9 @@ func (m *Model) load(ref gh.Ref, triage bool) tea.Cmd {
 		}
 		return nil
 	}
-	m.cur, m.fetchErr = nil, nil
+	m.cur, m.curKey, m.known = nil, "", nil
+	m.fetchErr, m.triageMsg, m.triageText = nil, "", ""
+	m.triageState, m.prompt, m.unseen = triageNotRun, llm.Prompt{}, false
 	m.loading, m.reqShort = true, ref.Short()
 	id := m.workID
 	done := new(atomic.Int32)
@@ -407,6 +411,7 @@ func (m *Model) fetched(msg fetchedMsg) (*Model, tea.Cmd) {
 	m.stopWork()
 	if msg.err != nil {
 		m.fetchErr, m.cur = msg.err, nil
+		m.mode = Issue
 		m.relayout()
 		return m, nil
 	}
@@ -531,7 +536,12 @@ func (m *Model) viewportHeight() int { return max(m.height-inputH-tabsH-footerH,
 func (m *Model) scrollBy(n int) {
 	v := &m.views[m.mode]
 	m.ensureLaidOut()
-	v.target = clamp(v.target+float64(n), 0, v.max)
+	base := v.target
+	if math.Abs(v.target-v.pos) > float64(max(m.viewportHeight(), wheelLines)) &&
+		((n > 0 && v.target < v.pos) || (n < 0 && v.target > v.pos)) {
+		base = v.pos
+	}
+	v.target = clamp(base+float64(n), 0, v.max)
 }
 
 func (m *Model) scrollTo(row float64) {
@@ -556,9 +566,11 @@ func (m *Model) animate() tea.Cmd {
 	return after(frame, func(time.Time) tea.Msg { return tickMsg{} })
 }
 
-// toastTick clears the toast after a moment.
-func toastTick() tea.Cmd {
-	return after(toastFor, func(time.Time) tea.Msg { return toastMsg{} })
+func (m *Model) showToast(msg string) tea.Cmd {
+	m.toastID++
+	m.toast = msg
+	id := m.toastID
+	return after(toastFor, func(time.Time) tea.Msg { return toastMsg{id: id} })
 }
 
 func (m *Model) tick() (*Model, tea.Cmd) {
@@ -567,9 +579,11 @@ func (m *Model) tick() (*Model, tea.Cmd) {
 		v := &m.views[i]
 		switch d := v.target - v.pos; {
 		case d > 0:
-			v.pos = min(v.pos+1, v.target) // one line per tick
+			step := max(1.0, math.Ceil(d/6))
+			v.pos = min(v.pos+step, v.target)
 		case d < 0:
-			v.pos = max(v.pos-1, v.target)
+			step := max(1.0, math.Ceil(-d/6))
+			v.pos = max(v.pos-step, v.target)
 		}
 	}
 	return m, m.animate()
@@ -621,18 +635,56 @@ func (m *Model) selectLink(dir int) {
 	}
 }
 
-// linkGroup returns the first and last index of the run of segments, on
-// consecutive rows and with the same URL, that contains i: a link split by
-// wrapping.
+// linkGroup returns the first and last index of the segments that belong to
+// the same logical link as i.
 func linkGroup(links []Link, i int) (int, int) {
+	g := links[i].Group
 	a, b := i, i
-	for a > 0 && links[a-1].URL == links[i].URL && links[a-1].Row == links[a].Row-1 {
+	for a > 0 && links[a-1].Group == g {
 		a--
 	}
-	for b < len(links)-1 && links[b+1].URL == links[i].URL && links[b+1].Row == links[b].Row+1 {
+	for b < len(links)-1 && links[b+1].Group == g {
 		b++
 	}
 	return a, b
+}
+
+// linkOccurrence returns how many distinct logical links with the same URL
+// precede links[i].
+func linkOccurrence(links []Link, i int) int {
+	targetURL := links[i].URL
+	targetGroup := links[i].Group
+	occ, lastGroup := 0, -1
+	for _, l := range links {
+		if l.Group == targetGroup {
+			return occ
+		}
+		if l.Group != lastGroup {
+			lastGroup = l.Group
+			if l.URL == targetURL {
+				occ++
+			}
+		}
+	}
+	return occ
+}
+
+// findLinkOccurrence returns the first segment index of the occ-th distinct
+// logical link with url, or -1 if no such link exists.
+func findLinkOccurrence(links []Link, targetURL string, occ int) int {
+	seen, lastGroup := 0, -1
+	for i, l := range links {
+		if l.Group != lastGroup {
+			lastGroup = l.Group
+			if l.URL == targetURL {
+				if seen == occ {
+					return i
+				}
+				seen++
+			}
+		}
+	}
+	return -1
 }
 
 // linkAt returns the link under a cell of the viewport, or nil.
@@ -688,11 +740,21 @@ func (m *Model) ensureLaidOut() {
 			}
 			content = m.triageContent()
 		}
+		var selURL string
+		selOcc := -1
+		if Mode(mode) == m.mode && m.sel >= 0 && m.sel < len(v.doc.Links) {
+			selURL = v.doc.Links[m.sel].URL
+			selOcc = linkOccurrence(v.doc.Links, m.sel)
+		}
 		v.doc = Layout(content, max(m.width, 1), allow)
 		v.max = float64(max(len(v.doc.Rows)-m.viewportHeight(), 0))
 		v.pos, v.target = min(v.pos, v.max), min(v.target, v.max)
-		if Mode(mode) == m.mode && m.sel >= len(v.doc.Links) {
-			m.sel = -1 // the selected link is gone
+		if Mode(mode) == m.mode && m.sel >= 0 {
+			if selOcc >= 0 {
+				m.sel = findLinkOccurrence(v.doc.Links, selURL, selOcc)
+			} else if m.sel >= len(v.doc.Links) {
+				m.sel = -1
+			}
 		}
 		m.dirty[mode] = false
 	}
@@ -706,16 +768,20 @@ func (m *Model) issueContent() string {
 	case m.loading:
 		return styleMeta.Render("Fetching " + m.reqShort + "…")
 	case m.fetchErr != nil:
-		hint := "Press Tab to edit the URL."
-		var ghErr *gh.Error
-		if errors.As(m.fetchErr, &ghErr) && ghErr.RateLimit == nil && ghErr.StatusCode == 404 {
-			hint = "Check the URL. A private repository needs a token: set GITHUB_TOKEN."
-		}
-		return styleError.Render("✗ Could not load "+m.reqShort) + "\n\n" +
-			m.fetchErr.Error() + "\n\n" + styleMeta.Render(hint)
+		return m.fetchErrorContent()
 	default:
 		return styleMeta.Render("Paste a GitHub issue or pull request URL above and press Enter.")
 	}
+}
+
+func (m *Model) fetchErrorContent() string {
+	hint := "Press Tab to edit the URL."
+	var ghErr *gh.Error
+	if errors.As(m.fetchErr, &ghErr) && ghErr.RateLimit == nil && ghErr.StatusCode == 404 {
+		hint = "Check the URL. A private repository needs a token: set GITHUB_TOKEN."
+	}
+	return styleError.Render("✗ Could not load "+m.reqShort) + "\n\n" +
+		m.fetchErr.Error() + "\n\n" + styleMeta.Render(hint)
 }
 
 // ---------- miscellany ----------

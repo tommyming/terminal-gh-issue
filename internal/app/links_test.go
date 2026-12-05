@@ -31,8 +31,8 @@ func TestLayout(t *testing.T) {
 			t.Fatalf("%d rows: %q", len(d.Rows), d.Rows)
 		}
 		want := []Link{
-			{0, 4, 4, 0, 0, "https://a.example/x"},
-			{1, 0, 9, 0, 0, "https://b.example/"},
+			{Row: 0, Col: 4, Width: 4, URL: "https://a.example/x"},
+			{Row: 1, Col: 0, Width: 9, URL: "https://b.example/"},
 		}
 		if len(d.Links) != 2 {
 			t.Fatalf("%d links: %+v", len(d.Links), d.Links)
@@ -69,6 +69,10 @@ func TestLayout(t *testing.T) {
 		for i, l := range d.Links {
 			if l.Row != i || l.URL != "https://a.example/" {
 				t.Errorf("link %d = %+v", i, l)
+			}
+			// Continuation rows must start after the OSC 8 opening sequence.
+			if seg := d.Rows[l.Row][l.Start:l.End]; strings.Contains(seg, "\x1b]8;") {
+				t.Errorf("link %d slice includes OSC 8 sequence: %q", i, seg)
 			}
 		}
 		if a, b := linkGroup(d.Links, 0); a != 0 || b != len(d.Links)-1 {
@@ -110,6 +114,53 @@ func TestLayout(t *testing.T) {
 		}
 		if strings.Contains(d.Rows[0], "file:///etc/passwd") {
 			t.Errorf("disallowed link leaked into row: %q", d.Rows[0])
+		}
+	})
+
+	t.Run("wrapped SGR styles reset on each row and carry onto continuation rows", func(t *testing.T) {
+		d := Layout("\x1b[2mhello world foo bar baz\x1b[0m", 12, httpOnly)
+		if len(d.Rows) < 2 {
+			t.Fatalf("expected wrapped rows, got %q", d.Rows)
+		}
+		if !strings.HasSuffix(d.Rows[0], "\x1b[0m") {
+			t.Errorf("row 0 leaves SGR open: %q", d.Rows[0])
+		}
+		if !strings.HasPrefix(d.Rows[1], "\x1b[2m") {
+			t.Errorf("row 1 lost carried SGR: %q", d.Rows[1])
+		}
+	})
+
+	t.Run("highlight survives internal SGR resets", func(t *testing.T) {
+		row := "\x1b]8;;https://a.example/\x07\x1b[1mbold\x1b[0m plain\x1b]8;;\x07"
+		d := Layout(row, 40, httpOnly)
+		got := Highlight(d.Rows[0], d.Links[0])
+		if !strings.Contains(got, "\x1b[0m\x1b[7m plain\x1b[27m") {
+			t.Errorf("highlight did not re-enable reverse after reset: %q", got)
+		}
+	})
+
+	t.Run("formatted markdown link is one group while separate identical URLs stay distinct", func(t *testing.T) {
+		md := "See [**bold** and `code` and plain](https://a.example/) here.\n\n- [first](https://b.example/)\n- [second](https://b.example/)"
+		d := Layout(markdown(md, 30, true), 30, httpOnly)
+		var aGroups, bGroups []int
+		for _, l := range d.Links {
+			switch l.URL {
+			case "https://a.example/":
+				aGroups = append(aGroups, l.Group)
+			case "https://b.example/":
+				bGroups = append(bGroups, l.Group)
+			}
+		}
+		if len(aGroups) < 2 {
+			t.Fatalf("expected multiple segments for formatted link, got %v", aGroups)
+		}
+		for _, g := range aGroups[1:] {
+			if g != aGroups[0] {
+				t.Errorf("formatted link split across groups: %v", aGroups)
+			}
+		}
+		if len(bGroups) != 2 || bGroups[0] == bGroups[1] {
+			t.Errorf("separate bullet links with same URL were merged: %v", bGroups)
 		}
 	})
 }

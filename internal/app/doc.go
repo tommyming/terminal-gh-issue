@@ -349,7 +349,14 @@ func eventLine(e gh.Event) string {
 // triage as Markdown, or an explanation of why there is none.
 func (m *Model) triageContent() string {
 	if m.cur == nil {
-		return styleMeta.Render("Load an issue first: press 1 and enter a URL.")
+		switch {
+		case m.loading:
+			return styleMeta.Render("Fetching " + m.reqShort + "…")
+		case m.fetchErr != nil:
+			return m.fetchErrorContent()
+		default:
+			return styleMeta.Render("Load an issue first: press 1 and enter a URL.")
+		}
 	}
 	var b strings.Builder
 	b.WriteString(styleTitle.Render("AI triage"))

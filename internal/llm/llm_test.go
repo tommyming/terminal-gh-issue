@@ -126,6 +126,53 @@ func TestStreamOpenAI(t *testing.T) {
 		}
 	})
 
+	t.Run("empty string finish_reason does not cut off stream", func(t *testing.T) {
+		body := "data: {\"choices\":[{\"delta\":{\"content\":\"Hello \"},\"finish_reason\":\"\"}]}\n\n" +
+			"data: {\"choices\":[{\"delta\":{\"content\":\"world\"},\"finish_reason\":\"\"}]}\n\n" +
+			"data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n"
+		text, last, err, _, _, _ := serve(t, cfg, http.StatusOK, body)
+		if err != nil || !last.Done || text != "Hello world" {
+			t.Fatalf("text %q, last %+v, err %v", text, last, err)
+		}
+	})
+
+	t.Run("length and content_filter finish reasons append a note", func(t *testing.T) {
+		for reason, want := range map[string]string{
+			"length":         "hit its token limit",
+			"content_filter": "content filter",
+		} {
+			body := "data: {\"choices\":[{\"delta\":{\"content\":\"partial\"},\"finish_reason\":" + fmt.Sprintf("%q", reason) + "}]}\n\n"
+			text, last, err, _, _, _ := serve(t, cfg, http.StatusOK, body)
+			if err != nil || !last.Done || !strings.Contains(text, "partial") || !strings.Contains(text, want) {
+				t.Errorf("%s: text %q, last %+v, err %v", reason, text, last, err)
+			}
+		}
+	})
+
+	t.Run("HTTP 200 non-SSE JSON error body is surfaced", func(t *testing.T) {
+		// Even with text/event-stream header (no data: prefix).
+		_, last, err, _, _, _ := serve(t, cfg, http.StatusOK, `{"error":{"message":"quota exceeded","type":"insufficient_quota"}}`)
+		if err == nil {
+			err = last.Err
+		}
+		var e *Error
+		if !errors.As(err, &e) || e.Kind != RateLimit || e.Msg != "quota exceeded" {
+			t.Fatalf("got %v", err)
+		}
+		// With application/json Content-Type.
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Content-Type", "application/json; charset=utf-8")
+			fmt.Fprint(w, `{"error":{"message":"bad key","type":"invalid_api_key"}}`)
+		}))
+		defer srv.Close()
+		c := cfg
+		c.BaseURL = srv.URL + "/v1"
+		_, err = Stream(context.Background(), c, "sys", "user")
+		if !errors.As(err, &e) || e.Kind != Auth || e.Msg != "bad key" {
+			t.Fatalf("application/json 200: got %v", err)
+		}
+	})
+
 	fails := []struct {
 		name       string
 		status     int // what the endpoint answers
@@ -203,6 +250,16 @@ func TestStreamAnthropic(t *testing.T) {
 		var e *Error
 		if !errors.As(err, &e) || e.Kind != RateLimit || e.Msg != "Overloaded" {
 			t.Fatalf("got %v", err)
+		}
+	})
+
+	t.Run("max_tokens stop_reason appends truncation note", func(t *testing.T) {
+		body := "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"cut\"}}\n\n" +
+			"event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"}}\n\n" +
+			"event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+		text, last, err, _, _, _ := serve(t, cfg, http.StatusOK, body)
+		if err != nil || !last.Done || !strings.Contains(text, "cut") || !strings.Contains(text, "hit its token limit") {
+			t.Fatalf("text %q, last %+v, err %v", text, last, err)
 		}
 	})
 }

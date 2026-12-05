@@ -140,6 +140,10 @@ func Stream(ctx context.Context, cfg config.LLM, system, user string) (<-chan Ev
 		defer resp.Body.Close()
 		return nil, responseError(resp)
 	}
+	if isJSONContentType(resp.Header.Get("Content-Type")) {
+		defer resp.Body.Close()
+		return nil, jsonBodyError(resp.Body)
+	}
 
 	ch := make(chan Event, 16)
 	go func() {
@@ -266,11 +270,43 @@ func truncate(s string, n int) string {
 	return s[:n] + "…"
 }
 
+func isJSONContentType(ct string) bool {
+	ct = strings.ToLower(strings.TrimSpace(ct))
+	if i := strings.IndexByte(ct, ';'); i >= 0 {
+		ct = strings.TrimSpace(ct[:i])
+	}
+	return ct == "application/json" || strings.HasSuffix(ct, "+json")
+}
+
+func jsonBodyError(r io.Reader) *Error {
+	data, _ := io.ReadAll(io.LimitReader(r, 64<<10))
+	if e := parseAPIError(data); e != nil {
+		return e
+	}
+	return &Error{Kind: Protocol, Msg: "unexpected JSON response from the LLM: " + truncate(gh.Sanitize(strings.TrimSpace(string(data))), 200)}
+}
+
+func parseAPIError(data []byte) *Error {
+	var body struct {
+		Error *apiError `json:"error"`
+	}
+	if json.Unmarshal(data, &body) == nil && body.Error != nil {
+		return errorFrom(*body.Error, 0)
+	}
+	return nil
+}
+
+const (
+	truncatedNote     = "\n\n> *Note: output was truncated because the model hit its token limit.*\n"
+	contentFilterNote = "\n\n> *Note: output stopped early due to the provider's content filter.*\n"
+)
+
 var errStop = errors.New("stop")
 
 // readOpenAI turns an OpenAI-compatible SSE stream into events.
 func readOpenAI(r io.Reader, emit func(Event) bool) error {
 	done := false
+	finishReason := ""
 	err := sse(r, func(data string) error {
 		if strings.TrimSpace(data) == "[DONE]" {
 			done = true
@@ -295,11 +331,18 @@ func readOpenAI(r io.Reader, emit func(Event) bool) error {
 			if c.Delta.Content != "" && !emit(Event{Text: c.Delta.Content}) {
 				return errStop
 			}
-			if c.FinishReason != nil {
+			if c.FinishReason != nil && *c.FinishReason != "" {
 				done = true
+				finishReason = *c.FinishReason
 			}
 		}
 		if done {
+			switch finishReason {
+			case "length":
+				emit(Event{Text: truncatedNote})
+			case "content_filter":
+				emit(Event{Text: contentFilterNote})
+			}
 			return errStop
 		}
 		return nil
@@ -316,12 +359,14 @@ func readOpenAI(r io.Reader, emit func(Event) bool) error {
 // readAnthropic turns a Messages API SSE stream into events.
 func readAnthropic(r io.Reader, emit func(Event) bool) error {
 	done := false
+	stopReason := ""
 	err := sse(r, func(data string) error {
 		var v struct {
 			Type  string `json:"type"`
 			Delta struct {
-				Type string `json:"type"`
-				Text string `json:"text"`
+				Type       string `json:"type"`
+				Text       string `json:"text"`
+				StopReason string `json:"stop_reason"`
 			} `json:"delta"`
 			Error *apiError `json:"error"`
 		}
@@ -333,12 +378,19 @@ func readAnthropic(r io.Reader, emit func(Event) bool) error {
 			if v.Delta.Type == "text_delta" && v.Delta.Text != "" && !emit(Event{Text: v.Delta.Text}) {
 				return errStop
 			}
+		case "message_delta":
+			if v.Delta.StopReason != "" {
+				stopReason = v.Delta.StopReason
+			}
 		case "error":
 			if v.Error != nil {
 				return errorFrom(*v.Error, 0)
 			}
 			return &Error{Kind: HTTP, Msg: "the LLM reported an error without a message"}
 		case "message_stop":
+			if stopReason == "max_tokens" {
+				emit(Event{Text: truncatedNote})
+			}
 			done = true
 			return errStop
 		}
@@ -359,10 +411,13 @@ func sse(r io.Reader, fn func(data string) error) error {
 	sc := bufio.NewScanner(r)
 	sc.Buffer(make([]byte, 64<<10), 8<<20)
 	var data []string
+	var raw strings.Builder
+	seenEvent := false
 	flush := func() error {
 		if len(data) == 0 {
 			return nil
 		}
+		seenEvent = true
 		err := fn(strings.Join(data, "\n"))
 		data = nil
 		return err
@@ -376,10 +431,21 @@ func sse(r io.Reader, fn func(data string) error) error {
 			}
 		case strings.HasPrefix(line, "data:"):
 			data = append(data, strings.TrimPrefix(line[len("data:"):], " "))
+		case !seenEvent && !strings.HasPrefix(line, ":") && raw.Len() < 64<<10:
+			raw.WriteString(line)
+			raw.WriteByte('\n')
 		}
 	}
 	if err := sc.Err(); err != nil {
 		return &Error{Kind: Network, Msg: "the LLM stream broke off: " + gh.Sanitize(err.Error())}
 	}
-	return flush()
+	if err := flush(); err != nil {
+		return err
+	}
+	if !seenEvent && raw.Len() > 0 {
+		if e := parseAPIError([]byte(raw.String())); e != nil {
+			return e
+		}
+	}
+	return nil
 }

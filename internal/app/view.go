@@ -83,10 +83,11 @@ func (m *Model) viewportLines() []string {
 	lines := make([]string, 0, h)
 	for i := first; i < min(first+h, len(v.doc.Rows)); i++ {
 		row := v.doc.Rows[i]
-		for k := a; k <= b; k++ {
+		// Highlight right-to-left so earlier byte offsets stay valid when a
+		// logical link spans multiple adjacent segments on the same row.
+		for k := b; k >= a; k-- {
 			if l := v.doc.Links[k]; l.Row == i {
 				row = Highlight(row, l)
-				break
 			}
 		}
 		lines = append(lines, m.fit(row))
@@ -124,10 +125,10 @@ func (m *Model) footer() string {
 		left += "off"
 	}
 	switch {
-	case m.sel >= 0 && m.sel < len(m.views[m.mode].doc.Links):
-		left += " · " + m.views[m.mode].doc.Links[m.sel].URL
 	case m.toast != "":
 		left += " · " + m.toast
+	case m.sel >= 0 && m.sel < len(m.views[m.mode].doc.Links):
+		left += " · " + m.views[m.mode].doc.Links[m.sel].URL
 	}
 	// Drop hints from the end until they fit beside the status.
 	for n := len(right); n >= 0; n-- {

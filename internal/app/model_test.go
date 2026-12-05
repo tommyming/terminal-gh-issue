@@ -561,6 +561,59 @@ func TestLinksKeysAndClicks(t *testing.T) {
 	if !h.m.mouse {
 		t.Error("mouse not re-enabled")
 	}
+
+	// Footer shows transient toasts even while a link is selected, and stale
+	// toast timers do not clear a newer toast.
+	h.send(key("n"))
+	if h.m.sel < 0 {
+		t.Fatal("expected a selected link")
+	}
+	h.send(key("y"))
+	if text := h.text(); !strings.Contains(text, "Copied issue URL") {
+		t.Errorf("toast hidden behind selected link:\n%s", text)
+	}
+	firstID := h.m.toastID
+	h.send(openedMsg{err: fmt.Errorf("no browser")})
+	if text := h.text(); !strings.Contains(text, "Could not open the link: no browser") {
+		t.Errorf("open error toast hidden:\n%s", text)
+	}
+	h.send(toastMsg{id: firstID}) // stale timer from earlier toast
+	if h.m.toast == "" {
+		t.Error("stale toast timer cleared newer toast")
+	}
+	h.send(toastMsg{id: h.m.toastID})
+	if h.m.toast != "" {
+		t.Error("current toast timer did not clear toast")
+	}
+
+	// Resizing keeps the same logical link selected even when wrapping changes segment counts.
+	h.send(key("n"))
+	wantURL := h.links()[h.m.sel].URL
+	h.send(tea.WindowSizeMsg{Width: 40, Height: 24})
+	h.m.View()
+	if h.m.sel < 0 || h.links()[h.m.sel].URL != wantURL {
+		t.Errorf("selection drifted on narrow resize: sel=%d links=%+v want=%s", h.m.sel, h.links(), wantURL)
+	}
+	h.send(tea.WindowSizeMsg{Width: 80, Height: 24})
+	h.m.View()
+	if h.m.sel < 0 || h.links()[h.m.sel].URL != wantURL {
+		t.Errorf("selection drifted on wide resize: sel=%d links=%+v want=%s", h.m.sel, h.links(), wantURL)
+	}
+
+	// Formatted link with multiple spans on one row highlights every span and advances in one step.
+	fFmt := newFake(t)
+	fFmt.body = "See [**bold** and plain](" + docsURL + ") then [next](" + prURL + ")."
+	hFmt := newHarness(t, fFmt, Options{Ref: ref()}, fFmt.llmConfig)
+	hFmt.start()
+	hFmt.send(key("n"))
+	frame := hFmt.m.View().Content
+	if strings.Count(frame, "\x1b[7m") < 2 {
+		t.Errorf("expected all spans of formatted link to be highlighted, got:\n%q", frame)
+	}
+	hFmt.send(key("n"))
+	if got := hFmt.links()[hFmt.m.sel].URL; got != prURL {
+		t.Errorf("n did not skip past all spans of formatted link: got %s, want %s", got, prURL)
+	}
 }
 
 func TestScrolling(t *testing.T) {
@@ -661,6 +714,33 @@ func TestScrolling(t *testing.T) {
 	if text := h.text(); !strings.Contains(text, "Terminal too small") || h.m.View().MouseMode != tea.MouseModeNone {
 		t.Errorf("too-small notice missing: %q", text)
 	}
+
+	// Long jumps finish quickly with ease-out, and reversing direction rebases immediately.
+	fLong := newFake(t)
+	fLong.body = strings.Repeat("- Long line for scrolling benchmark.\n", 1200)
+	hLong := newHarness(t, fLong, Options{Ref: ref()}, fLong.llmConfig)
+	hLong.start()
+	hLong.m.View()
+	lv := &hLong.m.views[Issue]
+	if lv.max < 1000 {
+		t.Fatalf("expected long doc, got max=%v", lv.max)
+	}
+	hLong.send(key("G"))
+	ticks := 0
+	for lv.pos != lv.max && ticks < 60 {
+		hLong.send(tickMsg{})
+		ticks++
+	}
+	if lv.pos != lv.max {
+		t.Fatalf("G did not finish within 60 ticks: pos=%v max=%v", lv.pos, lv.max)
+	}
+	hLong.send(key("g"))
+	hLong.send(tickMsg{}) // mid-flight upward jump
+	mid := lv.pos
+	hLong.send(key("k")) // reverse downward
+	if lv.target <= mid {
+		t.Errorf("reversing direction during long jump did not rebase from pos: pos=%v target=%v", mid, lv.target)
+	}
 }
 
 func TestFetchErrorsAndQuit(t *testing.T) {
@@ -752,6 +832,37 @@ func TestFetchErrorsAndQuit(t *testing.T) {
 		}
 		if h.m.cur != nil || h.m.View().ProgramResume != nil {
 			t.Errorf("late response was applied")
+		}
+	})
+
+	t.Run("mode 2 during loading shows progress and fetch errors, and failed reload clears stale triage", func(t *testing.T) {
+		f := newFake(t)
+		h := newHarness(t, f, Options{Ref: ref()}, f.llmConfig)
+		h.start()
+		// Run triage on issue #1 so triage state is populated.
+		h.send(key("2"))
+		if h.m.triageState != triageDone || h.m.triageText == "" {
+			t.Fatalf("expected finished triage, got state=%v", h.m.triageState)
+		}
+		// Start loading a second issue that fails; switch to Mode 2 while loading.
+		f.ghStatus = 404
+		h.m.input.SetValue("https://github.com/o/r/issues/2")
+		h.m.focusInput(true)
+		_, cmd := h.m.update(key("enter"))
+		if h.m.triageState != triageNotRun || h.m.triageText != "" || h.m.curKey != "" {
+			t.Fatalf("stale triage state survived new load: state=%v key=%q", h.m.triageState, h.m.curKey)
+		}
+		h.send(key("2"))
+		if text := h.text(); !strings.Contains(text, "Fetching o/r#2") {
+			t.Errorf("mode 2 while loading should show Fetching, got:\n%s", text)
+		}
+		h.pump(cmd)
+		if h.m.mode != Issue || !strings.Contains(h.text(), "Could not load o/r#2") {
+			t.Errorf("failed fetch while in mode 2 should surface error in mode 1 (mode=%v):\n%s", h.m.mode, h.text())
+		}
+		h.send(key("2"))
+		if text := h.text(); !strings.Contains(text, "Could not load o/r#2") {
+			t.Errorf("mode 2 after failed fetch should still show error:\n%s", text)
 		}
 	})
 }
