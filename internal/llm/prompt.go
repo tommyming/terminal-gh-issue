@@ -62,7 +62,7 @@ func Build(iss *gh.Issue) Prompt {
 		return Prompt{System: systemPrompt, User: user}
 	}
 	// s comments are shown: half from the start, the rest from the end.
-	for s := min(2*kept, n); ; s -= 2 {
+	for s := min(2*kept, n); ; {
 		head := min(s/2, n)
 		tail := min(s-head, n-head)
 		user = assemble(iss, iss.Comments[:head], iss.Comments[n-tail:], n-s, maxInput/2)
@@ -71,6 +71,11 @@ func Build(iss *gh.Issue) Prompt {
 		}
 		if s == 0 {
 			break
+		}
+		if s%2 == 1 {
+			s--
+		} else {
+			s -= 2
 		}
 	}
 	r := []rune(user)

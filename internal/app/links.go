@@ -94,9 +94,11 @@ func scan(row, carried string, allow func(string) bool, rowIdx int) (string, []L
 			break
 		}
 		loc := osc8.FindStringIndex(row[i:])
-		if loc == nil || loc[0] != 0 { // not a well-formed sequence: keep the rest as plain text
-			out.WriteString(row[i+1:])
-			break
+		if loc == nil || loc[0] != 0 { // not a well-formed sequence: drop ESC and keep scanning
+			out.WriteString("]8;")
+			col += 3
+			row = row[i+4:]
+			continue
 		}
 		seq := row[i : i+loc[1]]
 		row = row[i+loc[1]:]

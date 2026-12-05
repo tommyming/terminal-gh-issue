@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -61,8 +63,27 @@ func Load() (Config, error) {
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return cfg, fmt.Errorf("%s: %w", path, err)
 	}
+	cfg.LLM.Provider = strings.TrimSpace(cfg.LLM.Provider)
+	cfg.LLM.BaseURL = strings.TrimSpace(cfg.LLM.BaseURL)
+	cfg.LLM.Model = strings.TrimSpace(cfg.LLM.Model)
+	cfg.LLM.APIKey = strings.TrimSpace(cfg.LLM.APIKey)
 	cfg.LLM.applyEnv(os.Getenv)
 	return cfg, nil
+}
+
+// IsLoopbackURL reports whether rawURL is an http(s) URL pointing at a
+// loopback host (localhost, 127.0.0.0/8, ::1).
+func IsLoopbackURL(rawURL string) bool {
+	u, err := url.Parse(rawURL)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	host := u.Hostname()
+	if strings.EqualFold(host, "localhost") {
+		return true
+	}
+	ip := net.ParseIP(host)
+	return ip != nil && ip.IsLoopback()
 }
 
 // keyEnv names the conventional variable holding each provider's API key.
@@ -73,8 +94,14 @@ var keyEnv = map[string]string{"openai": "OPENAI_API_KEY", "anthropic": "ANTHROP
 func KeyEnv(provider string) string { return keyEnv[provider] }
 
 func (l *LLM) applyEnv(getenv func(string) string) {
+	prevProvider := l.ProviderName()
 	if v := strings.TrimSpace(getenv("LLM_PROVIDER")); v != "" {
 		l.Provider = v
+		if l.ProviderName() != prevProvider {
+			// File-scoped endpoint and credential belong to the previous provider.
+			l.BaseURL = ""
+			l.APIKey = ""
+		}
 	}
 	if v := strings.TrimSpace(getenv("LLM_BASE_URL")); v != "" {
 		l.BaseURL = v
@@ -85,14 +112,17 @@ func (l *LLM) applyEnv(getenv func(string) string) {
 	if v := strings.TrimSpace(getenv("LLM_API_KEY")); v != "" {
 		l.APIKey = v
 	} else if v := strings.TrimSpace(getenv(KeyEnv(l.ProviderName()))); v != "" {
-		l.APIKey = v
+		// Never forward a cloud OPENAI_API_KEY to a configured loopback endpoint.
+		if !(l.ProviderName() == "openai" && l.BaseURL != "" && IsLoopbackURL(l.BaseURL)) {
+			l.APIKey = v
+		}
 	}
 }
 
 // ProviderName returns the selected provider, with the default applied.
 func (l LLM) ProviderName() string {
-	if l.Provider == "" {
-		return "openai"
+	if p := strings.TrimSpace(l.Provider); p != "" {
+		return strings.ToLower(p)
 	}
-	return l.Provider
+	return "openai"
 }

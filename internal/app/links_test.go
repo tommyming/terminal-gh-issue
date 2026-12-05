@@ -100,6 +100,80 @@ func TestLayout(t *testing.T) {
 			t.Errorf("got %q\nwant %q", got, want)
 		}
 	})
+
+	t.Run("malformed OSC 8 does not bypass filtering for later links", func(t *testing.T) {
+		row := "\x1b]8;;unterminated " + open + "file:///etc/passwd" + bell + "secret" + shut +
+			" and " + open + "https://ok.example/" + bell + "ok" + shut
+		d := Layout(row, 80, httpOnly)
+		if len(d.Links) != 1 || d.Links[0].URL != "https://ok.example/" {
+			t.Fatalf("links = %+v, want only https://ok.example/", d.Links)
+		}
+		if strings.Contains(d.Rows[0], "file:///etc/passwd") {
+			t.Errorf("disallowed link leaked into row: %q", d.Rows[0])
+		}
+	})
+}
+
+func TestMarkdownControlEntitiesCannotBypassSanitization(t *testing.T) {
+	t.Run("inline code entity cannot bypass OSC 8 allowlist in either mode", func(t *testing.T) {
+		md := "`&#x1b;]8;;` [click](file:///etc/passwd) and [evil](https://evil.example/pwn) and [ok](https://ok.example/)"
+		rendered := markdown(md, 80, true)
+
+		d1 := Layout(rendered, 80, httpOnly)
+		for _, l := range d1.Links {
+			if l.URL == "file:///etc/passwd" {
+				t.Fatalf("Mode 1 accepted file:// link: %+v", d1.Links)
+			}
+		}
+		if strings.Contains(strings.Join(d1.Rows, "\n"), "file:///etc/passwd") {
+			t.Fatalf("Mode 1 row leaked file:// OSC 8: %q", d1.Rows)
+		}
+
+		allowKnown := knownURLs(&gh.Issue{Body: "https://ok.example/"})
+		d2 := Layout(rendered, 80, allowKnown)
+		if len(d2.Links) != 1 || d2.Links[0].URL != "https://ok.example/" {
+			t.Fatalf("Mode 2 links = %+v, want only https://ok.example/", d2.Links)
+		}
+		joined := strings.Join(d2.Rows, "\n")
+		if strings.Contains(joined, "evil.example") || strings.Contains(joined, "file:///etc/passwd") {
+			t.Fatalf("Mode 2 rows leaked disallowed OSC 8: %q", d2.Rows)
+		}
+	})
+
+	t.Run("numeric control entities cannot inject escapes or controls", func(t *testing.T) {
+		inputs := []string{
+			"a &#x1b;]52;c;Zm9v&#x07; b",
+			"a &#27;]7501;state=done&#7; b",
+			"a &#x1b]52;c;Zm9v&#x07 b",
+			"a &#00027;[31mred b",
+			"<div>&#x1b;[31mred</div>",
+			"a &#x7f; &#157;52;c;Zm9v&#156; &#0; b",
+		}
+		for _, md := range inputs {
+			out := markdown(md, 80, true)
+			for _, bad := range []string{"\x1b]52;", "\x1b]7501;", "\x1b[31m", "\x07", "\x7f", "\x00", "\u009d"} {
+				if strings.Contains(out, bad) {
+					t.Errorf("markdown(%q) leaked %q in %q", md, bad, out)
+				}
+			}
+		}
+	})
+
+	t.Run("legitimate HTML entities survive", func(t *testing.T) {
+		out := ansi.Strip(markdown("a &lt;b&gt; &amp; &#x2603;", 80, true))
+		if !strings.Contains(out, "<b> & ☃") {
+			t.Errorf("legitimate entities mangled: %q", out)
+		}
+	})
+
+	t.Run("sanitizeRendered strips non-SGR and non-OSC8 sequences", func(t *testing.T) {
+		in := "\x1b[31mred\x1b[0m\x1b]52;c;Zm9v\x07\x1b[2J\x1b]8;;https://a.example/\x07ok\x1b]8;;\x07\x1b[38;2;1\x7f\u009b"
+		got := sanitizeRendered(in)
+		want := "\x1b[31mred\x1b[0m\x1b]8;;https://a.example/\x07ok\x1b]8;;\x07"
+		if got != want {
+			t.Errorf("sanitizeRendered = %q, want %q", got, want)
+		}
+	})
 }
 
 func TestKnownURLs(t *testing.T) {

@@ -24,11 +24,15 @@ func TestCheck(t *testing.T) {
 		reason string // "" when Check must return nil
 	}{
 		{"nothing", config.LLM{}, "no [llm] section"},
-		{"openai provider is the default", config.LLM{Model: "m", APIKey: "k"}, ""},
+		{"openai provider is the default", config.LLM{BaseURL: "https://api.openai.com/v1", Model: "m", APIKey: "k"}, ""},
+		{"openai with key requires base_url", config.LLM{Model: "m", APIKey: "k"}, "no base_url set for openai"},
 		{"localhost needs no key", config.LLM{Provider: "openai", Model: "m"}, ""},
 		{"127.0.0.1 needs no key", config.LLM{Provider: "openai", BaseURL: "http://127.0.0.1:8080/v1", Model: "m"}, ""},
+		{"case-insensitive provider and localhost", config.LLM{Provider: "OpenAI", BaseURL: "http://LOCALHOST:11434/v1", Model: "m"}, ""},
+		{"invalid openai base_url", config.LLM{Provider: "openai", BaseURL: "localhost:11434/v1", Model: "m"}, "invalid base_url"},
 		{"remote endpoint needs a key", config.LLM{Provider: "openai", BaseURL: "https://api.openai.com/v1", Model: "m"}, "no API key for openai: set OPENAI_API_KEY"},
 		{"anthropic needs a key", config.LLM{Provider: "anthropic", Model: "m"}, "no API key for anthropic: set ANTHROPIC_API_KEY"},
+		{"anthropic rejects base_url", config.LLM{Provider: "anthropic", BaseURL: "http://localhost:11434/v1", Model: "m", APIKey: "k"}, "base_url is only used with provider"},
 		{"model required", config.LLM{Provider: "openai", APIKey: "k"}, "no model set"},
 		{"unknown provider", config.LLM{Provider: "gemini", Model: "m", APIKey: "k"}, `unknown provider "gemini"`},
 	}
@@ -66,7 +70,11 @@ func serve(t *testing.T, cfg config.LLM, status int, body string) (text string, 
 		fmt.Fprint(w, body)
 	}))
 	defer srv.Close()
-	if !strings.HasPrefix(cfg.BaseURL, "http") {
+	if cfg.ProviderName() == "anthropic" {
+		old := anthropicURL
+		anthropicURL = srv.URL + "/v1/messages"
+		defer func() { anthropicURL = old }()
+	} else if !strings.HasPrefix(cfg.BaseURL, "http") {
 		cfg.BaseURL = srv.URL + cfg.BaseURL
 	}
 	ch, err := Stream(context.Background(), cfg, "sys", "user")
@@ -289,6 +297,32 @@ func TestBuild(t *testing.T) {
 		if p.Omitted != 0 || size(p.User) > maxInput || !strings.Contains(p.User, "@user00 on") ||
 			!strings.Contains(p.User, "[54 timeline events omitted]") || strings.Count(p.User, "@z closed this") != 96 {
 			t.Errorf("Omitted %d, size %d, z-events %d", p.Omitted, size(p.User), strings.Count(p.User, "@z closed this"))
+		}
+	})
+
+	t.Run("odd comment count with oversized comment does not panic", func(t *testing.T) {
+		for _, n := range []int{1, 3, 5} {
+			iss := issue(n)
+			iss.Body = strings.Repeat("b", 35_000)
+			for i := range iss.Comments {
+				iss.Comments[i].Body = strings.Repeat("c", 35_000)
+			}
+			p := Build(iss)
+			if p.Omitted != n || size(p.User) > maxInput || !strings.Contains(p.User, fmt.Sprintf("[%d comments omitted]", n)) {
+				t.Errorf("n=%d: Omitted %d, size %d", n, p.Omitted, size(p.User))
+			}
+		}
+	})
+
+	t.Run("odd comment count trims middle comment and keeps both ends", func(t *testing.T) {
+		iss := issue(3)
+		iss.Body = strings.Repeat("b", 35_000)
+		iss.Comments[0].Body = "early"
+		iss.Comments[1].Body = strings.Repeat("m", 40_000)
+		iss.Comments[2].Body = "late"
+		p := Build(iss)
+		if p.Omitted != 1 || size(p.User) > maxInput || !strings.Contains(p.User, "early") || !strings.Contains(p.User, "late") || strings.Contains(p.User, "@user01 on") {
+			t.Errorf("Omitted %d, size %d", p.Omitted, size(p.User))
 		}
 	})
 }

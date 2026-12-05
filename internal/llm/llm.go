@@ -10,7 +10,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -56,11 +55,14 @@ func (e NotConfiguredError) Error() string { return e.Reason }
 
 const (
 	ollamaURL     = "http://localhost:11434/v1"
-	anthropicURL  = "https://api.anthropic.com/v1/messages"
 	anthropicVer  = "2023-06-01"
 	maxTokens     = 4096
 	headerTimeout = 60 * time.Second // to first byte; the stream itself may take minutes
 )
+
+// anthropicURL is a variable so tests can point Anthropic requests at an
+// httptest server without accepting cfg.BaseURL for Anthropic.
+var anthropicURL = "https://api.anthropic.com/v1/messages"
 
 // httpClient waits at most headerTimeout for the first byte; the stream
 // itself may take minutes.
@@ -75,36 +77,40 @@ var httpClient = func() *http.Client {
 }()
 
 func baseURL(cfg config.LLM) string {
-	if cfg.BaseURL == "" {
-		return ollamaURL
+	if b := strings.TrimSpace(cfg.BaseURL); b != "" {
+		return b
 	}
-	return cfg.BaseURL
+	return ollamaURL
 }
 
 // Check reports why AI triage cannot run with cfg, or nil. A missing API key
 // is fine for a loopback endpoint such as Ollama, which ignores it.
 func Check(cfg config.LLM) error {
 	p := cfg.ProviderName()
+	base := strings.TrimSpace(cfg.BaseURL)
+	key := strings.TrimSpace(cfg.APIKey)
 	switch {
-	case cfg.Provider == "" && cfg.Model == "" && cfg.APIKey == "" && cfg.BaseURL == "":
+	case strings.TrimSpace(cfg.Provider) == "" && strings.TrimSpace(cfg.Model) == "" && key == "" && base == "":
 		return NotConfiguredError{"no [llm] section in the config file"}
 	case p != "openai" && p != "anthropic":
 		return NotConfiguredError{fmt.Sprintf("unknown provider %q: use \"openai\" or \"anthropic\"", cfg.Provider)}
+	case p == "anthropic" && base != "":
+		return NotConfiguredError{`base_url is only used with provider = "openai"; remove base_url for anthropic`}
+	case p == "openai" && base != "" && !validBaseURL(base):
+		return NotConfiguredError{fmt.Sprintf("invalid base_url %q: use an http:// or https:// URL", cfg.BaseURL)}
 	case strings.TrimSpace(cfg.Model) == "":
 		return NotConfiguredError{`no model set: add model = "…" to [llm]`}
-	case strings.TrimSpace(cfg.APIKey) == "" && !(p == "openai" && isLoopback(baseURL(cfg))):
+	case p == "openai" && base == "" && key != "":
+		return NotConfiguredError{`no base_url set for openai: set base_url (for example, https://api.openai.com/v1 or http://localhost:11434/v1)`}
+	case key == "" && !(p == "openai" && config.IsLoopbackURL(baseURL(cfg))):
 		return NotConfiguredError{fmt.Sprintf("no API key for %s: set %s or api_key in the config file", p, config.KeyEnv(p))}
 	}
 	return nil
 }
 
-func isLoopback(rawURL string) bool {
+func validBaseURL(rawURL string) bool {
 	u, err := url.Parse(rawURL)
-	if err != nil {
-		return false
-	}
-	host := u.Hostname()
-	return host == "localhost" || (net.ParseIP(host) != nil && net.ParseIP(host).IsLoopback())
+	return err == nil && (u.Scheme == "http" || u.Scheme == "https") && u.Hostname() != "" && u.User == nil
 }
 
 // Event is one step of a streamed completion. Text is a piece of Markdown;
@@ -172,10 +178,7 @@ func request(ctx context.Context, cfg config.LLM, system, user string) (*http.Re
 	var body any
 	messages := []message{{"system", system}, {"user", user}}
 	if cfg.ProviderName() == "anthropic" {
-		u = strings.TrimRight(cfg.BaseURL, "/") + "/v1/messages"
-		if cfg.BaseURL == "" {
-			u = anthropicURL
-		}
+		u = anthropicURL
 		body = struct {
 			Model     string    `json:"model"`
 			MaxTokens int       `json:"max_tokens"`

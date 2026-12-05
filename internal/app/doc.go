@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 	"unicode"
+	"unicode/utf8"
 
 	"charm.land/glamour/v2"
 	glamouransi "charm.land/glamour/v2/ansi"
@@ -37,7 +38,7 @@ var (
 // Links are OSC 8 hyperlinks whose text is shown and URL hidden, as on
 // github.com.
 func markdown(src string, width int, dark bool) string {
-	src = gh.Sanitize(src)
+	src = stripControlEntities(gh.Sanitize(src))
 	if strings.TrimSpace(src) == "" {
 		return ""
 	}
@@ -59,7 +60,104 @@ func markdown(src string, width int, dark bool) string {
 	if err != nil {
 		return gh.Sanitize(src)
 	}
-	return out
+	return sanitizeRendered(out)
+}
+
+var (
+	numericEntity = regexp.MustCompile(`&#(?:[xX][0-9a-fA-F]+|[0-9]+);?`)
+	sgrSeq        = regexp.MustCompile(`^\x1b\[[0-9;:]*m`)
+)
+
+// stripControlEntities removes HTML numeric character references that decode
+// to C0/C1 control characters (other than tab and newline), so Markdown
+// rendering (which calls html.UnescapeString) cannot reintroduce raw ESC or
+// control bytes after gh.Sanitize ran.
+func stripControlEntities(s string) string {
+	return numericEntity.ReplaceAllStringFunc(s, func(m string) string {
+		num := strings.TrimSuffix(m[2:], ";")
+		base := 10
+		if num[0] == 'x' || num[0] == 'X' {
+			base = 16
+			num = num[1:]
+		}
+		v, err := strconv.ParseUint(num, base, 32)
+		if err != nil {
+			return m
+		}
+		r := rune(v)
+		if r == '\t' || r == '\n' {
+			return m
+		}
+		if r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f) {
+			return ""
+		}
+		return m
+	})
+}
+
+// sanitizeRendered keeps only SGR styling and well-formed OSC 8 hyperlinks
+// from Glamour's output, stripping any other escape sequences or C0/C1
+// control characters before Layout filters the hyperlinks.
+func sanitizeRendered(s string) string {
+	var b strings.Builder
+	b.Grow(len(s))
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == 0x1b:
+			rest := s[i:]
+			if loc := sgrSeq.FindStringIndex(rest); loc != nil {
+				b.WriteString(rest[:loc[1]])
+				i += loc[1]
+				continue
+			}
+			if loc := osc8.FindStringIndex(rest); loc != nil && loc[0] == 0 {
+				b.WriteString(rest[:loc[1]])
+				i += loc[1]
+				continue
+			}
+			i += 1 + escapeSeqLen(s[i+1:])
+			continue
+		case r == utf8.RuneError && size == 1:
+			b.WriteRune(utf8.RuneError)
+		case r == '\n' || r == '\t',
+			!(r < 0x20 || r == 0x7f || (r >= 0x80 && r <= 0x9f)):
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
+}
+
+func escapeSeqLen(s string) int {
+	if s == "" {
+		return 0
+	}
+	switch s[0] {
+	case '[':
+		for i := 1; i < len(s); i++ {
+			if c := s[i]; c >= 0x40 && c <= 0x7e {
+				return i + 1
+			}
+		}
+		return len(s)
+	case ']', 'P', 'X', '^', '_':
+		for i := 1; i < len(s); i++ {
+			switch s[i] {
+			case 0x07:
+				return i + 1
+			case 0x1b:
+				if i+1 < len(s) && s[i+1] == '\\' {
+					return i + 2
+				}
+				return i
+			}
+		}
+		return len(s)
+	case '(', ')', '#', '%', '*', '+', '-', '.', '/':
+		return min(2, len(s))
+	}
+	return min(1, len(s))
 }
 
 // httpOnly is the Mode 1 link rule: any http or https URL is clickable.
