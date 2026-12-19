@@ -29,6 +29,7 @@ var (
 	styleLabel = lipgloss.NewStyle().Foreground(lipgloss.Color("75"))
 	styleEvent = lipgloss.NewStyle().Faint(true)
 	styleError = lipgloss.NewStyle().Foreground(lipgloss.Color("203"))
+	styleWarn  = lipgloss.NewStyle().Foreground(lipgloss.Color("214"))
 	styleTab   = lipgloss.NewStyle().Bold(true).Foreground(lipgloss.Color("212"))
 	styleDim   = lipgloss.NewStyle().Foreground(lipgloss.Color("241"))
 	styleAsk   = lipgloss.NewStyle().Foreground(lipgloss.Color("212"))
@@ -169,7 +170,7 @@ func httpOnly(u string) bool {
 		strings.IndexFunc(u, func(r rune) bool { return unicode.IsControl(r) || unicode.IsSpace(r) }) < 0
 }
 
-var urlPattern = regexp.MustCompile("(?i:https?)://[^\\s<>\"'`{}]+")
+var urlStartPattern = regexp.MustCompile(`(?i:https?)://`)
 
 // knownURLs returns the Mode 2 link rule: a URL is clickable only if it
 // occurs in the fetched issue. Everything the model writes is shaped by
@@ -177,11 +178,10 @@ var urlPattern = regexp.MustCompile("(?i:https?)://[^\\s<>\"'`{}]+")
 func knownURLs(iss *gh.Issue) func(string) bool {
 	set := map[string]bool{}
 	add := func(s string) {
-		for _, u := range urlPattern.FindAllString(s, -1) {
-			trimmed := trimPunctuation(u)
-			set[normalizeURL(trimmed)] = true
-			if strings.Contains(trimmed, "&amp;") {
-				set[normalizeURL(strings.ReplaceAll(trimmed, "&amp;", "&"))] = true
+		for _, u := range extractURLs(s) {
+			set[normalizeURL(u)] = true
+			if strings.Contains(u, "&amp;") {
+				set[normalizeURL(strings.ReplaceAll(u, "&amp;", "&"))] = true
 			}
 		}
 	}
@@ -200,23 +200,147 @@ func knownURLs(iss *gh.Issue) func(string) bool {
 	return func(u string) bool { return httpOnly(u) && set[normalizeURL(u)] }
 }
 
-// trimPunctuation removes sentence punctuation, Markdown emphasis markers, and
-// unbalanced closing brackets/parentheses that a URL picked up from the
-// Markdown around it.
-func trimPunctuation(u string) string {
-	for {
-		v := strings.TrimRight(u, ".,;:!?*~")
-		if strings.HasSuffix(v, ")") && strings.Count(v, ")") > strings.Count(v, "(") {
-			v = v[:len(v)-1]
+// extractURLs returns every http(s) URL occurring in s, separating Markdown
+// link labels from destinations and preserving literal trailing characters
+// while still trimming surrounding prose punctuation and matching Markdown
+// emphasis delimiters.
+func extractURLs(s string) []string {
+	var out []string
+	pos := 0
+	for pos < len(s) {
+		loc := urlStartPattern.FindStringIndex(s[pos:])
+		if loc == nil {
+			break
 		}
-		if strings.HasSuffix(v, "]") && strings.Count(v, "]") > strings.Count(v, "[") {
-			v = v[:len(v)-1]
+		start := pos + loc[0]
+		end := scanURL(s, start)
+		pos = end
+		if end == start+loc[1] {
+			continue
+		}
+		raw := s[start:end]
+		if isLiteralURLContext(s, start, end) {
+			out = append(out, raw)
+			continue
+		}
+		if trimmed := trimURLContext(s, start, raw); trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	return out
+}
+
+// scanURL advances from the start of an http(s):// URL until whitespace,
+// disallowed delimiter characters, or an unmatched closing ')' or ']'.
+func scanURL(s string, start int) int {
+	parens, brackets := 0, 0
+	for i := start; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return i
+		}
+		switch r {
+		case '<', '>', '"', '\'', '`', '{', '}':
+			return i
+		case '(':
+			parens++
+		case ')':
+			if parens == 0 {
+				return i
+			}
+			parens--
+		case '[':
+			brackets++
+		case ']':
+			if brackets == 0 {
+				return i
+			}
+			brackets--
+		}
+		i += size
+	}
+	return len(s)
+}
+
+// isLiteralURLContext reports whether s[start:end] is inside an explicit
+// angle-bracket autolink (<...>) or Markdown link destination (](...)).
+func isLiteralURLContext(s string, start, end int) bool {
+	if start > 0 && s[start-1] == '<' && end < len(s) && s[end] == '>' {
+		return true
+	}
+	k := start
+	for k > 0 && (s[k-1] == ' ' || s[k-1] == '\t') {
+		k--
+	}
+	return k >= 2 && s[k-2] == ']' && s[k-1] == '('
+}
+
+// trimURLContext removes trailing prose punctuation and matching Markdown
+// emphasis markers from a bare URL without stripping literal trailing '~' or '*'.
+func trimURLContext(s string, start int, u string) string {
+	lineStart := strings.LastIndexByte(s[:start], '\n') + 1
+	linePrefix := s[lineStart:start]
+	for {
+		v := strings.TrimRight(u, ".,;:!?")
+		if trimmed, ok := trimMatchingEmphasis(linePrefix, v, '*'); ok {
+			v = trimmed
+		}
+		if trimmed, ok := trimMatchingEmphasis(linePrefix, v, '~'); ok {
+			v = trimmed
 		}
 		if v == u {
 			return u
 		}
 		u = v
 	}
+}
+
+// trimMatchingEmphasis strips a trailing run of ch ('*' or '~') from u only
+// when linePrefix has an unclosed emphasis opener of the same run length.
+func trimMatchingEmphasis(linePrefix, u string, ch byte) (string, bool) {
+	n := 0
+	for n < len(u) && u[len(u)-1-n] == ch {
+		n++
+	}
+	if n == 0 {
+		return u, false
+	}
+	depth := 0
+	for i := 0; i < len(linePrefix); {
+		if linePrefix[i] != ch {
+			i++
+			continue
+		}
+		j := i
+		for j < len(linePrefix) && linePrefix[j] == ch {
+			j++
+		}
+		if j-i == n {
+			var prev rune
+			if i > 0 {
+				prev, _ = utf8.DecodeLastRuneInString(linePrefix[:i])
+			}
+			prevSpace := i == 0 || unicode.IsSpace(prev)
+			// A run immediately before the URL is followed by 'h'/'H' (non-space).
+			nextNonDelim := true
+			if j < len(linePrefix) {
+				next, _ := utf8.DecodeRuneInString(linePrefix[j:])
+				nextNonDelim = !unicode.IsSpace(next) && !strings.ContainsRune(")].,;:", next)
+			}
+			canClose := !prevSpace
+			canOpen := nextNonDelim && (prevSpace || strings.ContainsRune("([<\"'", prev))
+			if depth > 0 && canClose {
+				depth--
+			} else if canOpen {
+				depth++
+			}
+		}
+		i = j
+	}
+	if depth > 0 {
+		return u[:len(u)-n], true
+	}
+	return u, false
 }
 
 func normalizeURL(u string) string {
@@ -273,6 +397,26 @@ func issueContent(iss *gh.Issue, width int, dark bool) string {
 	return b.String()
 }
 
+func actorName(s string) string {
+	if s == "" {
+		return "ghost"
+	}
+	return s
+}
+
+func partialHistoryNotice(iss *gh.Issue) string {
+	switch {
+	case iss.CommentsTruncated && iss.TimelineTruncated:
+		return "Partial GitHub history: later comments and timeline events were not fetched (page limit reached)."
+	case iss.CommentsTruncated:
+		return "Partial GitHub history: later comments were not fetched (page limit reached)."
+	case iss.TimelineTruncated:
+		return "Partial GitHub history: later timeline events were not fetched (page limit reached)."
+	default:
+		return ""
+	}
+}
+
 func header(iss *gh.Issue) []string {
 	state := iss.State
 	if state != "" {
@@ -285,14 +429,21 @@ func header(iss *gh.Issue) []string {
 			state = "Merged"
 		}
 	}
+	commentCount := plural(len(iss.Comments), "comment")
+	if iss.CommentsTruncated {
+		commentCount = fmt.Sprintf("%d+ comments (partial)", len(iss.Comments))
+	}
 	meta := fmt.Sprintf("%s · %s · opened by @%s on %s · %s",
-		kind, state, iss.Author, when(iss.CreatedAt), plural(len(iss.Comments), "comment"))
+		kind, state, actorName(iss.Author), when(iss.CreatedAt), commentCount)
 	if !iss.ClosedAt.IsZero() {
 		meta += " · " + strings.ToLower(state) + " on " + when(iss.ClosedAt)
 	}
 	lines := []string{"  " + styleTitle.Render(iss.Title), "  " + styleMeta.Render(meta)}
 	if len(iss.Labels) > 0 {
 		lines = append(lines, "  "+styleLabel.Render("["+strings.Join(iss.Labels, "] [")+"]"))
+	}
+	if notice := partialHistoryNotice(iss); notice != "" {
+		lines = append(lines, "  "+styleWarn.Render("⚠ "+notice))
 	}
 	return lines
 }
@@ -314,13 +465,16 @@ func conversation(iss *gh.Issue, width int, dark bool, b *strings.Builder) {
 			continue
 		}
 		c := e.comment
-		fmt.Fprintf(b, "%s\n", rule(width, fmt.Sprintf("@%s · %s", c.Author, when(c.CreatedAt))))
+		fmt.Fprintf(b, "%s\n", rule(width, fmt.Sprintf("@%s · %s", actorName(c.Author), when(c.CreatedAt))))
 		if strings.TrimSpace(c.Body) == "" {
 			b.WriteString(styleMeta.Render("(no comment)"))
 		} else {
 			b.WriteString(strings.TrimRight(markdown(c.Body, width, dark), "\n"))
 		}
 		b.WriteString("\n\n")
+	}
+	if notice := partialHistoryNotice(iss); notice != "" {
+		fmt.Fprintf(b, "  %s\n\n", styleWarn.Render("⚠ "+notice))
 	}
 }
 
@@ -353,7 +507,7 @@ func eventLine(e gh.Event) string {
 	default:
 		what = e.Kind
 	}
-	return "  " + styleEvent.Render(fmt.Sprintf("· @%s %s · %s", e.Actor, what, when(e.At)))
+	return "  " + styleEvent.Render(fmt.Sprintf("· @%s %s · %s", actorName(e.Actor), what, when(e.At)))
 }
 
 // triageContent is the Mode 2 document before layout: a header line and the
@@ -376,9 +530,18 @@ func (m *Model) triageContent() string {
 		head += " · " + m.cfg.LLM.Model
 	}
 	fmt.Fprintf(&b, "%s\n", styleMeta.Render(head))
+	if notice := partialHistoryNotice(m.cur); notice != "" {
+		fmt.Fprintf(&b, "%s\n", styleWarn.Render("⚠ "+notice))
+	}
 	if m.prompt.Omitted > 0 {
-		fmt.Fprintf(&b, "%s\n", styleMeta.Render(fmt.Sprintf("Based on %d of %d comments.",
-			len(m.cur.Comments)-m.prompt.Omitted, len(m.cur.Comments))))
+		shown := len(m.cur.Comments) - m.prompt.Omitted
+		if m.cur.CommentsTruncated {
+			fmt.Fprintf(&b, "%s\n", styleMeta.Render(fmt.Sprintf("Prompt trimmed: based on %d of %d fetched comments (middle comments omitted to fit prompt).",
+				shown, len(m.cur.Comments))))
+		} else {
+			fmt.Fprintf(&b, "%s\n", styleMeta.Render(fmt.Sprintf("Prompt trimmed: based on %d of %d comments (middle comments omitted to fit prompt).",
+				shown, len(m.cur.Comments))))
+		}
 	}
 	b.WriteString("\n")
 	b.WriteString(markdown(m.triageMarkdown(), m.width, m.dark))

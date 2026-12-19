@@ -2,9 +2,24 @@
 
 `gh-triage` is a read-only terminal viewer for GitHub issues and pull requests. You do not need Rex, a GitHub token, or an AI provider to open a public issue.
 
-This guide follows [Terminal Browser’s installation layout](https://github.com/zenbu-labs/terminal-browser#installation): a quick install, alternatives, and separate upgrade instructions. No installer script or Homebrew package is required.
+This guide follows [Terminal Browser’s installation layout](https://github.com/zenbu-labs/terminal-browser#installation): a quick install, alternatives, and separate upgrade instructions.
 
-## Quick install
+## Install with Homebrew
+
+On macOS and Linux (arm64 and amd64), tap this repository and install the prebuilt release binary directly (no Go installation needed):
+
+```sh
+brew tap tommyming/terminal-gh-issue https://github.com/tommyming/terminal-gh-issue
+brew install tommyming/terminal-gh-issue/gh-triage
+```
+
+To build the latest `main` branch from source instead (requires Go):
+
+```sh
+brew install --HEAD tommyming/terminal-gh-issue/gh-triage
+```
+
+## Quick install (release archive)
 
 Download an archive for your OS and architecture from [GitHub Releases](https://github.com/tommyming/terminal-gh-issue/releases/latest). Releases include macOS and Linux (arm64 and amd64), FreeBSD (amd64), and Windows (amd64). No Go installation is needed.
 
@@ -52,6 +67,7 @@ rex run -- gh-triage https://github.com/charmbracelet/bubbletea/pull/1845
 
 ## Upgrade or uninstall
 
+- **Homebrew:** Run `brew update && brew upgrade tommyming/terminal-gh-issue/gh-triage`. To uninstall, run `brew uninstall gh-triage` (and optionally `brew untap tommyming/terminal-gh-issue`).
 - **Release archive:** Download and verify the new archive, then replace the installed binary.
 - **Go module install:** Rerun the `go install …@latest` command to get the latest published version. Use `@<tag>` or `@<commit>` when you need a specific version.
 - **Source checkout:** Update your checkout and rerun `go install ./cmd/gh-triage`.

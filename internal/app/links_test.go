@@ -232,7 +232,12 @@ func TestKnownURLs(t *testing.T) {
 		Title: "Crash on https://title.example/issue",
 		Body: "See [docs](https://a.example/x_(y)) and https://b.example/p.) now [mail](mailto:x@y.z) plus " +
 			"https://c.example/a?x=1#frag, https://e.example/api?filter[status]=open, " +
-			"**https://f.example/bold**, HTTPS://G.EXAMPLE/Path, and https://h.example/q?a=1&amp;b=2 ok.",
+			"**https://f.example/bold**, *https://em.example/italic*, ~~https://st.example/strike~~, " +
+			"HTTPS://G.EXAMPLE/Path, and https://h.example/q?a=1&amp;b=2 ok.\n" +
+			"Literal endings: [ref](https://tilde.example/y~) and [star](https://star.example/y*) and " +
+			"<https://angle.example/w~> and bare https://bare.example/z~ and *note* https://lit.example/end*.\n" +
+			"URL label: [https://label.example/x](https://dest.example/y) and " +
+			"[https://qlabel.example/api?filter[status]=open](https://qdest.example/ok).",
 		URL: "https://github.com/o/r/issues/1",
 		Comments: []gh.Comment{
 			{Body: "<https://d.example/z>", URL: "https://github.com/o/r/issues/1#issuecomment-5"},
@@ -241,24 +246,41 @@ func TestKnownURLs(t *testing.T) {
 	}
 	allow := knownURLs(iss)
 	for u, want := range map[string]bool{
-		"https://title.example/issue":                    true,
-		"https://a.example/x_(y)":                        true,
-		"https://b.example/p":                            true,
-		"https://c.example/a?x=1#frag":                   true,
-		"https://d.example/z":                            true,
-		"https://e.example/api?filter[status]=open":      true,
-		"https://f.example/bold":                         true,
-		"https://g.example/Path":                         true,
-		"https://h.example/q?a=1&b=2":                    true,
-		"https://github.com/o/r/issues/1":                true,
-		"https://github.com/o/r/issues/1#issuecomment-5": true,
-		"https://github.com/o/other/issues/2":            true,
-		"https://a.example/":                             false, // a prefix is not an occurrence
-		"https://evil.example/pwn":                       false,
-		"mailto:x@y.z":                                   false,
+		"https://title.example/issue":                     true,
+		"https://a.example/x_(y)":                         true,
+		"https://b.example/p":                             true,
+		"https://c.example/a?x=1#frag":                    true,
+		"https://d.example/z":                             true,
+		"https://e.example/api?filter[status]=open":       true,
+		"https://f.example/bold":                          true,
+		"https://em.example/italic":                       true,
+		"https://st.example/strike":                       true,
+		"https://g.example/Path":                          true,
+		"https://h.example/q?a=1&b=2":                     true,
+		"https://tilde.example/y~":                        true,
+		"https://tilde.example/y":                         false,
+		"https://star.example/y*":                         true,
+		"https://star.example/y":                          false,
+		"https://angle.example/w~":                        true,
+		"https://angle.example/w":                         false,
+		"https://bare.example/z~":                         true,
+		"https://bare.example/z":                          false,
+		"https://lit.example/end*":                        true,
+		"https://lit.example/end":                         false,
+		"https://label.example/x":                         true,
+		"https://dest.example/y":                          true,
+		"https://label.example/x](https://dest.example/y": false,
+		"https://qlabel.example/api?filter[status]=open":  true,
+		"https://qdest.example/ok":                        true,
+		"https://github.com/o/r/issues/1":                 true,
+		"https://github.com/o/r/issues/1#issuecomment-5":  true,
+		"https://github.com/o/other/issues/2":             true,
+		"https://a.example/":                              false, // a prefix is not an occurrence
+		"https://evil.example/pwn":                        false,
+		"mailto:x@y.z":                                    false,
 	} {
 		if got := allow(u); got != want {
-			t.Errorf("allow(%s) = %v", u, got)
+			t.Errorf("allow(%s) = %v, want %v", u, got, want)
 		}
 	}
 	if httpOnly("mailto:x@y.z") || httpOnly("javascript:alert(1)") || httpOnly("file:///etc/passwd") || !httpOnly("https://x.example") {

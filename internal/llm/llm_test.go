@@ -427,4 +427,83 @@ func TestBuild(t *testing.T) {
 			t.Errorf("Omitted %d, size %d", p.Omitted, size(p.User))
 		}
 	})
+
+	t.Run("partial GitHub history is reported distinctly from prompt trimming", func(t *testing.T) {
+		// Complete data has no partial-history notice.
+		complete := Build(issue(1))
+		if strings.Contains(complete.User, "Partial GitHub history") || strings.Contains(complete.User, "not fetched") {
+			t.Errorf("complete issue should not report partial history:\n%s", complete.User)
+		}
+
+		// Comments truncated only.
+		issC := issue(2)
+		issC.CommentsTruncated = true
+		pC := Build(issC)
+		for _, want := range []string{
+			"Partial GitHub history: later comments were not fetched",
+			"Comments (2 fetched; incomplete",
+			"[later comments not fetched: GitHub pagination limit reached]",
+			"Timeline (4):",
+		} {
+			if !strings.Contains(pC.User, want) {
+				t.Errorf("comments-only prompt lacks %q", want)
+			}
+		}
+		if strings.Contains(pC.User, "Comments (2):") || strings.Contains(pC.User, "later timeline events") {
+			t.Errorf("comments-only prompt misreported counts or timeline:\n%s", pC.User)
+		}
+
+		// Timeline truncated only.
+		issT := issue(2)
+		issT.TimelineTruncated = true
+		pT := Build(issT)
+		for _, want := range []string{
+			"Partial GitHub history: later timeline events were not fetched",
+			"Comments (2):",
+			"Timeline (4 fetched; incomplete",
+			"[later timeline events not fetched: GitHub pagination limit reached]",
+		} {
+			if !strings.Contains(pT.User, want) {
+				t.Errorf("timeline-only prompt lacks %q", want)
+			}
+		}
+		if strings.Contains(pT.User, "Timeline (4):") || strings.Contains(pT.User, "later comments") {
+			t.Errorf("timeline-only prompt misreported counts or comments:\n%s", pT.User)
+		}
+
+		// Both truncated + prompt trimming within 60,000-character limit.
+		issBoth := issue(40)
+		issBoth.CommentsTruncated = true
+		issBoth.TimelineTruncated = true
+		pBoth := Build(issBoth)
+		if pBoth.Omitted == 0 || size(pBoth.User) > maxInput {
+			t.Fatalf("both truncated: Omitted=%d size=%d", pBoth.Omitted, size(pBoth.User))
+		}
+		for _, want := range []string{
+			"Partial GitHub history: later comments and timeline events were not fetched",
+			"Comments (40 fetched; incomplete",
+			fmt.Sprintf("[%d fetched comments omitted to fit prompt]", pBoth.Omitted),
+			"[later comments not fetched: GitHub pagination limit reached]",
+			"Timeline (4 fetched; incomplete",
+			"[later timeline events not fetched: GitHub pagination limit reached]",
+		} {
+			if !strings.Contains(pBoth.User, want) {
+				t.Errorf("both-truncated prompt lacks %q", want)
+			}
+		}
+		if strings.Contains(pBoth.User, "Comments (40):") || strings.Contains(pBoth.User, "Timeline (4):") {
+			t.Errorf("both-truncated prompt presented fetched counts as full totals")
+		}
+	})
+
+	t.Run("deleted accounts render as ghost", func(t *testing.T) {
+		iss := issue(1)
+		iss.Author = ""
+		iss.Comments[0].Author = ""
+		iss.Timeline[0].Actor = ""
+		p := Build(iss)
+		if strings.Contains(p.User, "@ ") || !strings.Contains(p.User, "opened by @ghost") || !strings.Contains(p.User, "@ghost on") {
+			t.Errorf("empty author not normalized to ghost:\n%s", p.User)
+		}
+	})
 }

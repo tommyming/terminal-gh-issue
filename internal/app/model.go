@@ -62,6 +62,11 @@ type view struct {
 	max         float64 // last row that can be at the top
 }
 
+type cachedTriage struct {
+	text    string
+	omitted int
+}
+
 // Model is the whole application state.
 type Model struct {
 	cfg      config.Config
@@ -98,7 +103,7 @@ type Model struct {
 	fetchCancel context.CancelFunc
 	fetchDone   *atomic.Int32 // request groups completed, for OSC 7501 progress
 
-	triages       map[string]string // finished triage text by normalized canonical URL
+	triages       map[string]cachedTriage // finished triage by normalized canonical URL
 	prompt        llm.Prompt
 	triageState   triageState
 	triageText    string
@@ -135,7 +140,7 @@ func New(o Options) *Model {
 	m := &Model{
 		cfg: o.Config, cfgErr: o.ConfigErr, reload: o.Reload, client: o.Client, open: o.Open, copy: o.Copy,
 		exe: o.Exe, dir: o.Dir,
-		issues: map[string]*gh.Issue{}, triages: map[string]string{},
+		issues: map[string]*gh.Issue{}, triages: map[string]cachedTriage{},
 		sel: -1, mouse: true, dark: true, // dark until the terminal answers
 		spinner: spinner.New(spinner.WithSpinner(spinner.Dot)),
 	}
@@ -438,10 +443,11 @@ func (m *Model) show(iss *gh.Issue) {
 	m.input.SetValue(iss.URL)
 	m.fetchErr, m.triageMsg, m.triageAuthErr = nil, "", false
 	m.triageState, m.triageText = triageNotRun, ""
-	if text, ok := m.triages[cacheKey(m.curKey)]; ok {
-		m.triageState, m.triageText = triageDone, text
-	}
 	m.prompt, m.unseen = llm.Prompt{}, false
+	if cached, ok := m.triages[cacheKey(m.curKey)]; ok {
+		m.triageState, m.triageText = triageDone, cached.text
+		m.prompt.Omitted = cached.omitted
+	}
 	m.views, m.sel = [2]view{}, -1
 	m.relayout()
 }
@@ -520,7 +526,7 @@ func (m *Model) finishTriage(err error) (*Model, tea.Cmd) {
 	if err == nil {
 		m.triageState = triageDone
 		m.triageAuthErr = false
-		m.triages[cacheKey(m.curKey)] = m.triageText
+		m.triages[cacheKey(m.curKey)] = cachedTriage{text: m.triageText, omitted: m.prompt.Omitted}
 		m.unseen = m.mode != Triage
 	} else {
 		m.triageMsg = oneLine(gh.Sanitize(err.Error()))

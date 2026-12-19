@@ -439,7 +439,7 @@ func TestTriageStreamingAndFailures(t *testing.T) {
 			t.Errorf("partial report not on screen:\n%s", text)
 		}
 		h.m, _ = h.m.update(streamMsg{id: h.m.workID, Event: llm.Event{Done: true}})
-		if h.m.triageState != triageDone || h.m.triages[issueURL] != "## Summary\n\n- **Problem:** x" {
+		if h.m.triageState != triageDone || h.m.triages[issueURL].text != "## Summary\n\n- **Problem:** x" {
 			t.Errorf("state %v", h.m.triageState)
 		}
 	})
@@ -900,6 +900,180 @@ func TestFetchErrorsAndQuit(t *testing.T) {
 		h.send(key("2"))
 		if text := h.text(); !strings.Contains(text, "Could not load o/r#2") {
 			t.Errorf("mode 2 after failed fetch should still show error:\n%s", text)
+		}
+	})
+}
+
+func TestPartialHistoryReporting(t *testing.T) {
+	t0 := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	makeIssue := func(num int, commentsTrunc, timelineTrunc bool, comments int) *gh.Issue {
+		u := fmt.Sprintf("https://github.com/o/r/issues/%d", num)
+		iss := &gh.Issue{
+			Ref:               gh.Ref{Owner: "o", Repo: "r", Number: num},
+			Title:             fmt.Sprintf("Issue %d", num),
+			State:             "open",
+			Author:            "alice",
+			CreatedAt:         t0,
+			Body:              "Body text",
+			URL:               u,
+			CommentsTruncated: commentsTrunc,
+			TimelineTruncated: timelineTrunc,
+			Timeline:          []gh.Event{{Kind: "labeled", Actor: "carol", At: t0, Label: "bug"}},
+		}
+		for i := range comments {
+			iss.Comments = append(iss.Comments, gh.Comment{
+				Author:    fmt.Sprintf("u%02d", i),
+				CreatedAt: t0.Add(time.Duration(i) * time.Minute),
+				Body:      strings.Repeat("x", 3000),
+				URL:       fmt.Sprintf("%s#issuecomment-%d", u, i),
+			})
+		}
+		return iss
+	}
+
+	cases := []struct {
+		name          string
+		commentsTrunc bool
+		timelineTrunc bool
+		wantNotice    string
+		unwanted      []string
+		wantMeta      string
+		unwantedMeta  string
+	}{
+		{
+			name:     "complete data shows no partial notice",
+			wantMeta: "1 comment",
+			unwanted: []string{"Partial GitHub history", "not fetched", "(partial)"},
+		},
+		{
+			name:          "comments truncated only",
+			commentsTrunc: true,
+			wantNotice:    "Partial GitHub history: later comments were not fetched",
+			unwanted:      []string{"timeline events"},
+			wantMeta:      "1+ comments (partial)",
+			unwantedMeta:  "· 1 comment",
+		},
+		{
+			name:          "timeline truncated only",
+			timelineTrunc: true,
+			wantNotice:    "Partial GitHub history: later timeline events were not fetched",
+			unwanted:      []string{"later comments"},
+			wantMeta:      "1 comment",
+			unwantedMeta:  "1+ comments",
+		},
+		{
+			name:          "both comments and timeline truncated",
+			commentsTrunc: true,
+			timelineTrunc: true,
+			wantNotice:    "Partial GitHub history: later comments and timeline events were not fetched",
+			wantMeta:      "1+ comments (partial)",
+			unwantedMeta:  "· 1 comment",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			h := newHarness(t, f, Options{}, f.llmConfig)
+			h.send(tea.WindowSizeMsg{Width: 100, Height: 24})
+			h.m.focusInput(false)
+			iss1 := makeIssue(1, tc.commentsTrunc, tc.timelineTrunc, 1)
+			iss1.Comments[0].Body = "short comment"
+			iss2 := makeIssue(2, false, false, 0)
+			h.m.issues[cacheKey(iss1.URL)] = iss1
+			h.m.issues[cacheKey(iss2.URL)] = iss2
+
+			// Load issue 1 from cache and check Issue View.
+			h.pump(h.m.load(iss1.Ref, false))
+			issueText := h.text()
+			if tc.wantMeta != "" && !strings.Contains(issueText, tc.wantMeta) {
+				t.Errorf("Issue View lacks %q:\n%s", tc.wantMeta, issueText)
+			}
+			if tc.unwantedMeta != "" && strings.Contains(issueText, tc.unwantedMeta) {
+				t.Errorf("Issue View showed full count %q:\n%s", tc.unwantedMeta, issueText)
+			}
+			if tc.wantNotice != "" && !strings.Contains(issueText, tc.wantNotice) {
+				t.Errorf("Issue View lacks notice %q:\n%s", tc.wantNotice, issueText)
+			}
+			for _, u := range tc.unwanted {
+				if strings.Contains(issueText, u) {
+					t.Errorf("Issue View unexpectedly contains %q:\n%s", u, issueText)
+				}
+			}
+
+			// Enter AI Triage and check fresh triage view.
+			h.send(key("2"))
+			if h.m.triageState != triageDone {
+				t.Fatalf("triageState = %v", h.m.triageState)
+			}
+			triageText := h.text()
+			if tc.wantNotice != "" && !strings.Contains(triageText, tc.wantNotice) {
+				t.Errorf("AI Triage lacks notice %q:\n%s", tc.wantNotice, triageText)
+			}
+			for _, u := range tc.unwanted {
+				if strings.Contains(triageText, u) {
+					t.Errorf("AI Triage unexpectedly contains %q:\n%s", u, triageText)
+				}
+			}
+
+			// Switch to issue 2 and back to issue 1 to verify cached triage preserves notices.
+			h.pump(h.m.load(iss2.Ref, false))
+			h.pump(h.m.load(iss1.Ref, false))
+			h.send(key("2"))
+			if f.llmHits != 1 {
+				t.Fatalf("cached triage was not reused: llmHits=%d", f.llmHits)
+			}
+			cachedText := h.text()
+			if tc.wantNotice != "" && !strings.Contains(cachedText, tc.wantNotice) {
+				t.Errorf("cached AI Triage lacks notice %q:\n%s", tc.wantNotice, cachedText)
+			}
+			for _, u := range tc.unwanted {
+				if strings.Contains(cachedText, u) {
+					t.Errorf("cached AI Triage unexpectedly contains %q:\n%s", u, cachedText)
+				}
+			}
+		})
+	}
+
+	t.Run("cached triage preserves both partial history and prompt trimming notices", func(t *testing.T) {
+		f := newFake(t)
+		h := newHarness(t, f, Options{}, f.llmConfig)
+		h.send(tea.WindowSizeMsg{Width: 100, Height: 24})
+		h.m.focusInput(false)
+		iss1 := makeIssue(1, true, false, 40)
+		iss2 := makeIssue(2, false, false, 0)
+		h.m.issues[cacheKey(iss1.URL)] = iss1
+		h.m.issues[cacheKey(iss2.URL)] = iss2
+
+		h.pump(h.m.load(iss1.Ref, false))
+		h.send(key("2"))
+		if h.m.prompt.Omitted == 0 {
+			t.Fatal("expected prompt comments to be omitted")
+		}
+		wantTrim := fmt.Sprintf("Prompt trimmed: based on %d of 40 fetched comments", 40-h.m.prompt.Omitted)
+		for _, want := range []string{
+			"Partial GitHub history: later comments were not fetched",
+			wantTrim,
+		} {
+			if !strings.Contains(h.text(), want) {
+				t.Errorf("fresh triage lacks %q:\n%s", want, h.text())
+			}
+		}
+
+		// Switch away and back; cached triage must keep both notices.
+		h.pump(h.m.load(iss2.Ref, false))
+		h.pump(h.m.load(iss1.Ref, false))
+		h.send(key("2"))
+		if f.llmHits != 1 {
+			t.Fatalf("expected cached triage, got llmHits=%d", f.llmHits)
+		}
+		for _, want := range []string{
+			"Partial GitHub history: later comments were not fetched",
+			wantTrim,
+		} {
+			if !strings.Contains(h.text(), want) {
+				t.Errorf("cached triage lacks %q:\n%s", want, h.text())
+			}
 		}
 	})
 }
