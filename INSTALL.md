@@ -37,7 +37,7 @@ Install [Go 1.26.3 or newer](https://go.dev/dl/). Then run:
 go install github.com/tommyming/terminal-gh-issue/cmd/gh-triage@latest
 ```
 
-Replace `@latest` with `@v0.1.0` to install that specific release.
+Replace `@latest` with a release tag such as `@v0.3.0` to install that release.
 
 ## Install from a source checkout
 

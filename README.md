@@ -77,6 +77,7 @@ Entering AI Triage or starting with `--mode=ai <url>` sends issue content, comme
 
 ## Limits and safety
 
+- Issue View shows the description and the conversation comments, plus eight kinds of timeline event: cross-referenced, referenced, closed, reopened, labeled, unlabeled, merged, and connected. Pull request review comments, reviews, commits, and file diffs are not shown. Images are not displayed, but their alt text and URL are.
 - GitHub requests stop after 20 pages per list (up to 2,000 comments and 2,000 timeline items). When later pages are skipped, both Issue View and AI Triage display a partial-history warning.
 - AI Triage trims long threads to 60,000 characters while keeping early and late comments. Its prompt keeps at most 100 timeline events. It reports omitted comments and events separately from missing GitHub pages.
 - The app strips terminal control sequences from GitHub and model output before rendering.
