@@ -239,7 +239,7 @@ Complete and verify each phase before moving to the next:
 * In-app mouse drag selection (decision 2) and GitHub Enterprise hosts (decision 6).
 * Any write to GitHub or to local files: no comments, reactions or labels, and no cache, state or config files.
 * PR review comments and review threads, inline images, `#123` / `@mention` autolinking, and jumping to a `#issuecomment-…` anchor.
-* Shelling out to subscription CLIs (`claude -p`, `gemini`): possible later extension.
+* Shelling out to subscription CLIs (`claude -p`, `gemini`): possible later extension. The Antigravity CLI plan in [section 10](#10-pending-antigravity-cli-provider) is the first candidate, and it is pending verification.
 
 ## 8. Clarifications Made During Review
 
@@ -268,3 +268,100 @@ Details the first draft left open, resolved with the simplest behavior consisten
 * Real provider checks are left to the user by decision 7.
 * On 2026-12-22 `j` was changed to scroll down and `k` to scroll up, as in vim and less. `TestDocumentedKeys` in `internal/app/keys_test.go` sends every key in the README and PLAN tables to the model. It fails when a table lists an untested key, omits a tested one, or pairs `j` or `k` with the wrong arrow. It does not read the Action column.
 * On 2026-12-22 the Mode 2 header began to report a trimmed timeline, for example "Prompt trimmed: based on 100 of 131 timeline events (middle events omitted)", and the cached triage keeps that line. When no comment fits, the prompt halves the timeline window until the message fits, so the count stays exact and the last-resort cut cannot split the timeline. `localhost.` now counts as a loopback host for the `OPENAI_API_KEY` rule, and so do names under `.localhost` and spellings that `net.ParseIP` rejects but system resolvers accept, such as `127.1`, `0x7f000001`, and `2130706433`.
+
+## 10. Pending: Antigravity CLI Provider
+
+Status: proposed and not implemented. Start with a small proof of concept that uses synthetic issues, and ship only if the checks in step 1 pass. Until then AI Triage talks only to OpenAI-compatible endpoints and Anthropic, and `gh-triage` never starts `agy`.
+
+Use the official Antigravity CLI (`agy`) in headless mode for one analysis per process. Let the CLI manage sign-in. Keep Issue View independent of Antigravity and preserve the existing AI Triage controls. Defer ACP, interactive permissions, conversation history, and follow-up chat.
+
+The facts below come from the Antigravity CLI docs for headless mode and execution modes (read on 2026-12-22) and from `agy --help` for CLI 1.6.2. Confirm each one on the installed version during step 1.
+
+### Step 1. Verify feasibility before adding a provider
+
+Record the CLI version, the supported settings, and the evidence for each check, and commit the fake CLI and the scripts as the record a reviewer can rerun. Use the fake CLI for automated tests. Get the user's approval before sending even synthetic data to a live provider. A fake CLI alone cannot establish how Antigravity handles tools or storage.
+
+#### Streaming
+
+- [ ] Confirm the installed CLI accepts one prompt over standard input, streams assistant text, returns a final result, and exits. Verify a short reply, a reply split across multiple updates, and a message at the 60,000-character limit with non-ASCII text and many escaped quotes.
+- [ ] Cancel during startup and during output. Confirm the run stops promptly, leaves no child processes behind, and cannot update the next issue.
+- [ ] Confirm that the `init` event arrives before the CLI reads standard input. The app holds the issue text back until that order is confirmed.
+
+#### Read-only execution
+
+- [ ] Pin the execution mode for the run instead of inheriting the user's settings. Since CLI 1.5.7 a headless run with no `agentMode` uses `auto` mode where that mode is available. In `auto` mode the agent reads files outside the workspace without prompting since 1.5.14 and runs sandboxed or safe commands without asking. `plan` mode also investigates files with read-only tools. The candidates are `--mode`, which accepts `accept-edits`, `auto`, or `plan`, and `--settings '{"agentMode":""}'` for `default` mode.
+- [ ] Pass the permission rules for the run in `--settings`, which holds `settings.json` keys for one session and is never saved. Confirm that the run does not pick up `permissions.allow` rules, hooks, skills, plugins, or MCP servers from `~/.gemini/antigravity-cli/settings.json` or from the project directory. Confirm that `--disable-slash-commands` stops slash command and skill expansion in print mode, because issue text is untrusted.
+- [ ] Find supported controls that prevent the agent from reading local files, writing files, running commands, browsing, or invoking external tools. Require these restrictions before sending issue text.
+- [ ] Use a fresh empty working directory and remove it after success, failure, cancellation, and quit. In a disposable test environment, include synthetic comments that ask the agent to read a harmless test file outside that directory, create a file, or run a command. Verify the restrictions independently of what the assistant says.
+- [ ] Confirm that the restrictions still hold with permissive user settings. An empty directory, a prompt instruction, or the absence of permission prompts is insufficient. Headless mode soft-denies an action that needs an approval it cannot get, and the run then continues and exits `0`. Never use `--dangerously-skip-permissions`.
+- [ ] Decide how the app detects a tool call. A soft-denied action prints a notice to standard error, not to the event stream. Check whether it also emits a `step_update` with `step_type: "tool"`. If it does not, match the notice in memory.
+
+#### Shared server
+
+- [ ] Run with `--no-server`, so that the CLI uses an embedded language server instead of attaching to or starting a shared server. Confirm that prompt text never reaches a shared server process and that ending the `agy` process ends the turn. If the provider cannot run self-contained, the cancellation and retention checks cannot pass.
+
+#### Local data retention
+
+- [ ] Use unique synthetic markers for input and output. Check the conversations store, the default log file (`--log-file` only moves it), `~/.gemini/antigravity-cli/settings.json`, caches, temporary files, and any shared server state during and after success, failure, and cancellation. Keep existing user data and credentials untouched. Expect a saved conversation, because every run returns a `conversation_id` for `--continue` and the documented run without tools emits a `checkpoint` step. No flag in `agy --help` for 1.6.2 turns conversation saving off, so look for a setting.
+- [ ] Require a supported way to prevent local persistence of issue text and results. Deleting a saved conversation after the run would still write private data to disk, and it would break the rule that the app never persists issue data or AI results.
+- [ ] Document Google's separate handling of submitted content. Sections 3 to 5 of the terms say that Google stores interactions, that Google employees and contractors may review them, and that users should not submit confidential information. Local checks cannot establish what the provider retains.
+
+If a check fails or remains inconclusive, keep the provider out of the release. Revisit ACP only if it offers a specific missing control and passes the same checks.
+
+### Step 2. Add the provider after verification
+
+Allow this configuration in the existing `config.toml` file.
+
+```toml
+[llm]
+provider = "antigravity"
+```
+
+Use the CLI's default model unless `model` is configured. Pass an explicit model with `--model`. Headless mode exits with an error for an unknown model, which gives the "incompatible" case. Require neither `api_key` nor `base_url`. Preserve existing provider behavior.
+
+Resolve `agy` from `PATH` only when Antigravity triage starts. Give actionable guidance for a missing or incompatible CLI and for expired sign-in. Headless mode uses cached credentials, so on a remote Rex host the user signs in by running `agy` once on that host. Never read, copy, or relay its OAuth credentials.
+
+Three places in the code assume an HTTP provider:
+
+- `llm.Check` in `internal/llm/llm.go` rejects the provider name and an empty model.
+- `internal/app/doc.go` and `internal/app/status.go` build "Analyzing … with" plus the model name without a guard, and the sign-in hint in `internal/app/doc.go` points at an environment key or `api_key`. For `agy` the advice is to run `agy`.
+- `internal/config/config.go` maps providers to key variables. Add no entry, because the CLI owns the credential.
+
+### Step 3. Run one analysis
+
+The output is newline-delimited JSON, and every line has an `event` field:
+
+| `event` | Payload fields | Use in gh-triage |
+| --- | --- | --- |
+| `init` | `permission_mode`, `tools`, `model`, `agent` | Gate before the prompt is sent |
+| `step_update` | `step_type` (`user_input`, `agent_response`, `tool`, `checkpoint`), `state` (`ACTIVE` or `DONE`), `text_delta`, `tool_info`, `subagent_info` | Forward the `text_delta` of `agent_response` steps, on `ACTIVE` and on `DONE` |
+| `result` | `status`, `response`, `error` | Cache `response` only when `status` is `SUCCESS` |
+
+1. Build the child environment from a fixed list instead of the inherited one, on top of `resume.ChildEnv()`. Start with `PATH`, `HOME`, `USER`, `TMPDIR`, `LANG`, the `XDG_` variables, and the proxy and certificate variables the host needs, and confirm the list in step 1. A list of secrets to exclude has no end, and `agy` hands its environment to every command the agent runs.
+2. Start the unmodified CLI from the existing asynchronous AI request path, in the fresh working directory, with `agy --no-server --input-format stream-json --output-format stream-json` plus the mode and settings verified in step 1. `--input-format stream-json` requires `--output-format stream-json`. These flags alone provide no isolation. Keep issue data out of command arguments, environment variables, files, and logs.
+3. Read events until `init` arrives. Stop the process unless `init.permission_mode` and `init.tools` match what step 1 verified, and send no issue text before that.
+4. Combine the existing triage instructions and clearly delimited untrusted issue data in one `user` message, because the stream input accepts no system message. Preserve the 60,000-character issue input limit, early and late comments, and separate notices for incomplete GitHub history and prompt trimming. Encode one JSON object followed by a newline on standard input, then close the pipe. The message shape is:
+
+```json
+{"event":"user","message":{"content":"Analyze this synthetic issue."}}
+```
+
+5. Continue reading output until the process exits. Drain standard error separately without displaying or logging raw diagnostics, and match it in memory for the soft-deny notice. Treat any `tool` step or `subagent_info` as a failure. `checkpoint` is a normal step in a run without tools, so it is not tool activity. The other `status` values are `ERROR`, `CANCELED`, `INTERRUPTED`, `INVALID`, `WAITING`, and `RUNNING`. Treat each as a failure, together with malformed output and a missing result. The result repeats the streamed text, so append the deltas only while streaming and cache `result.response`. Cache the analysis in memory only after a `SUCCESS` result and a clean exit. Keep terminal sanitization and allow only HTTP(S) links found in the fetched issue data.
+6. On issue changes, reruns, or quit, stop and reap the process and its workers. Ignore late events using the existing request ID. Closing standard input alone allows an active turn to finish. `exec.CommandContext` kills only the direct child, so set `Setpgid` and kill the group on macOS, Linux, and FreeBSD. The project ships `gh-triage.exe`, and Windows needs a job object or `taskkill /T`, so decide whether Windows is in scope. Set `cmd.WaitDelay`, as `internal/gh/client.go` does for `gh`.
+7. Bound the run. Stop it when no `init` arrives within the first-byte timeout and at the existing 5-minute limit. `--print-timeout` is a candidate, and step 1 must confirm that it applies to a stream-json session. Give the output reader a line limit, because a `result` line carries the whole response and `bufio.Scanner` stops at 64 KiB by default. `internal/llm/llm.go` already raises the limit for SSE.
+
+### Step 4. Verify the app and document usage
+
+- [ ] Test with a fake executable that checks arguments, environment, working directory, and exactly one input message. Include multiline text, quotes, and a long thread.
+- [ ] Simulate split and single-update replies, duplicate final text, noisy diagnostics, soft-denied tools, an `init` event with the wrong mode or tools, failed authentication, malformed output, missing results, and cancellation. Verify failed runs never populate the cache.
+- [ ] Confirm Issue View never starts `agy`. Check `2`, `--mode=ai`, cached revisits, `r` with reloaded configuration, switching issues, and quitting.
+- [ ] Run `go vet ./...`, `go test -race -count=1 -timeout 45s ./...`, and `CGO_ENABLED=0 go build -o gh-triage ./cmd/gh-triage`.
+- [ ] Update README.md, INSTALL.md, AGENTS.md (the feature table, the code map, and the pitfalls), and this file (the decision table, section 4.4, and section 7). Add a warning that AI Triage can send private GitHub content to Google.
+
+### Supported use and references
+
+Google's [Antigravity terms, section 6](https://antigravity.google/terms/) permit supported headless and ACP integrations. Keep each user's sign-in within the official runtime. Never modify the runtime, pool subscriptions, or expose a raw model proxy. Review sections 3–5 for data handling and check which terms apply to the user's account.
+
+- [Headless mode, streaming input and output, and permissions](https://antigravity.google/docs/cli/headless/)
+- [Execution modes](https://antigravity.google/docs/cli/modes/)
+- [Antigravity ACP server](https://antigravity.google/docs/cli/acp/)

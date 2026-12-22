@@ -8,6 +8,7 @@ Use [INSTALL.md](INSTALL.md) for installation. Use [README.md](README.md) for co
 - Use Go 1.26.3 or newer. Build one binary from `./cmd/gh-triage`.
 - Do not write to GitHub or persist issue data, AI results, or credentials. The app reads configuration but does not edit it.
 - Use the Rex skill and Rex CLI for Rex work. Do not use Orca skills or tooling.
+- An Antigravity CLI provider is proposed and not implemented. See [PLAN.md section 10](PLAN.md#10-pending-antigravity-cli-provider). Do not implement it, or run `agy` against a live account, before its step 1 checks pass and the user approves.
 
 ## Current features
 
