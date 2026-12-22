@@ -943,7 +943,7 @@ func TestPartialHistoryReporting(t *testing.T) {
 		{
 			name:     "complete data shows no partial notice",
 			wantMeta: "1 comment",
-			unwanted: []string{"Partial GitHub history", "not fetched", "(partial)"},
+			unwanted: []string{"Partial GitHub history", "not fetched", "(partial)", "Prompt trimmed"},
 		},
 		{
 			name:          "comments truncated only",
@@ -1007,6 +1007,9 @@ func TestPartialHistoryReporting(t *testing.T) {
 				t.Fatalf("triageState = %v", h.m.triageState)
 			}
 			triageText := h.text()
+			if strings.Contains(triageText, "Prompt trimmed") {
+				t.Errorf("AI Triage reports trimming for a short thread:\n%s", triageText)
+			}
 			if tc.wantNotice != "" && !strings.Contains(triageText, tc.wantNotice) {
 				t.Errorf("AI Triage lacks notice %q:\n%s", tc.wantNotice, triageText)
 			}
@@ -1059,6 +1062,9 @@ func TestPartialHistoryReporting(t *testing.T) {
 				t.Errorf("fresh triage lacks %q:\n%s", want, h.text())
 			}
 		}
+		if strings.Contains(h.text(), "events omitted") {
+			t.Errorf("comment trimming alone reported the timeline:\n%s", h.text())
+		}
 
 		// Switch away and back; cached triage must keep both notices.
 		h.pump(h.m.load(iss2.Ref, false))
@@ -1075,7 +1081,74 @@ func TestPartialHistoryReporting(t *testing.T) {
 				t.Errorf("cached triage lacks %q:\n%s", want, h.text())
 			}
 		}
+		if strings.Contains(h.text(), "events omitted") {
+			t.Errorf("cached comment trimming alone reported the timeline:\n%s", h.text())
+		}
 	})
+}
+
+func TestTimelineTrimReporting(t *testing.T) {
+	t0 := time.Date(2026, 11, 2, 10, 0, 0, 0, time.UTC)
+	cases := []struct {
+		name    string
+		events  int
+		partial bool
+		want    string // the trimming line, "" when the timeline is not trimmed
+	}{
+		{"131 events are trimmed to 100", 131, false, "Prompt trimmed: based on 100 of 131 timeline events (middle events omitted)."},
+		{"a partial history names the fetched count", 131, true, "Prompt trimmed: based on 100 of 131 fetched timeline events (middle events omitted)."},
+		{"100 events are not trimmed", 100, false, ""},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFake(t)
+			h := newHarness(t, f, Options{}, f.llmConfig)
+			h.send(tea.WindowSizeMsg{Width: 100, Height: 24})
+			h.m.focusInput(false)
+			make := func(num int) *gh.Issue {
+				iss := &gh.Issue{
+					Ref: gh.Ref{Owner: "o", Repo: "r", Number: num}, Title: "Issue", State: "open", Author: "alice",
+					CreatedAt: t0, Body: "Body text", URL: fmt.Sprintf("https://github.com/o/r/issues/%d", num),
+					TimelineTruncated: tc.partial,
+					Comments:          []gh.Comment{{Author: "bob", CreatedAt: t0, Body: "short comment"}},
+				}
+				for range tc.events {
+					iss.Timeline = append(iss.Timeline, gh.Event{Kind: "closed", Actor: "z", At: t0})
+				}
+				return iss
+			}
+			iss, other := make(1), make(2)
+			other.Timeline, other.TimelineTruncated = nil, false
+			h.m.issues[cacheKey(iss.URL)], h.m.issues[cacheKey(other.URL)] = iss, other
+
+			h.pump(h.m.load(iss.Ref, false))
+			if strings.Contains(h.text(), "Prompt trimmed") {
+				t.Errorf("Issue View reports prompt trimming:\n%s", h.text())
+			}
+			h.send(key("2"))
+			text := h.text()
+			switch {
+			case tc.want != "" && !strings.Contains(text, tc.want):
+				t.Errorf("fresh triage lacks %q:\n%s", tc.want, text)
+			case tc.want == "" && strings.Contains(text, "Prompt trimmed"):
+				t.Errorf("triage reports trimming:\n%s", text)
+			}
+			if strings.Contains(text, "comments omitted") {
+				t.Errorf("triage misreports comment trimming:\n%s", text)
+			}
+			if partial := strings.Contains(text, "Partial GitHub history: later timeline events were not fetched"); partial != tc.partial {
+				t.Errorf("partial notice shown = %v, want %v:\n%s", partial, tc.partial, text)
+			}
+
+			// Switch away and back: the cached triage keeps the notice without a new request.
+			h.pump(h.m.load(other.Ref, false))
+			h.pump(h.m.load(iss.Ref, false))
+			h.send(key("2"))
+			if f.llmHits != 1 || !strings.Contains(h.text(), tc.want) {
+				t.Errorf("cached triage lacks %q (llmHits=%d):\n%s", tc.want, f.llmHits, h.text())
+			}
+		})
+	}
 }
 
 // keyed feeds a program keystrokes the way a person would: each step's

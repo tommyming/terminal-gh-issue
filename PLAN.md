@@ -153,7 +153,7 @@ The app must never modify local files or write to GitHub, and it should integrat
      * Works out of the box with **Ollama** (`base_url = "http://localhost:11434/v1"`, `api_key = "ollama"`).
      * Works with OpenAI, OpenRouter, and Gemini's OpenAI-compatible endpoint.
   2. **Anthropic API:** Native Messages API support via `ANTHROPIC_API_KEY` (`POST https://api.anthropic.com/v1/messages`, `stream: true`).
-* **Model input:** issue title, state, labels and body, every comment (author, time, body) and the compact timeline. Above ~60k characters keep the body plus the first 15 and last 15 comments, insert an `… N comments omitted …` marker, and say so in the Mode 2 header.
+* **Model input:** issue title, state, labels and body, every comment (author, time, body) and the compact timeline. Above ~60k characters keep the body plus the first 15 and last 15 comments, insert an `… N comments omitted …` marker, and say so in the Mode 2 header. A timeline with more than 100 events keeps its first and last 50, and the Mode 2 header says so as well.
 * **Output contract (decision 4):** Markdown with the three fixed `##` headings from A.3, rendered live while it streams; a spinner shows until the first token arrives. The prompt forbids inventing URLs, and only `http(s)` URLs that occur in the fetched issue data become OSC 8 links in Mode 2; anything else the model emits stays plain text.
 * **Testing (decision 7):** all provider logic is exercised against `httptest` mock servers (SSE chunks, 401, 429, 5xx, truncated stream, missing headings). Real providers are verified by the user.
 
@@ -267,3 +267,4 @@ Details the first draft left open, resolved with the simplest behavior consisten
 * The Rex macOS client displayed a blue activity badge on the unfocused `gh-triage-gui-check` tab while the viewer reported `blocked:auth`. The badge disappeared when the same viewer returned to `idle`, confirmed by screenshots with the observer tab selected.
 * Real provider checks are left to the user by decision 7.
 * On 2026-12-22 `j` was changed to scroll down and `k` to scroll up, as in vim and less. `TestDocumentedKeys` in `internal/app/keys_test.go` sends every key in the README and PLAN tables to the model. It fails when a table lists an untested key, omits a tested one, or pairs `j` or `k` with the wrong arrow. It does not read the Action column.
+* On 2026-12-22 the Mode 2 header began to report a trimmed timeline, for example "Prompt trimmed: based on 100 of 131 timeline events (middle events omitted)", and the cached triage keeps that line. When no comment fits, the prompt halves the timeline window until the message fits, so the count stays exact and the last-resort cut cannot split the timeline.

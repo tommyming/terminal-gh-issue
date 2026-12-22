@@ -48,27 +48,29 @@ const (
 
 // Prompt is what is sent to the model for one issue.
 type Prompt struct {
-	System  string
-	User    string
-	Omitted int // comments left out of User to stay under maxInput
+	System          string
+	User            string
+	Omitted         int // comments left out of User to stay under maxInput
+	TimelineOmitted int // timeline events left out of User to keep the timeline short
 }
 
 // Build writes the messages that ask for a triage of iss. A thread that is
 // too long gets its issue body capped at half the budget and keeps as many
-// comments from each end as fit; a thread that is still too long is cut.
+// comments from each end as fit. A thread that is still too long keeps fewer
+// timeline events, and one that is still too long is cut.
 func Build(iss *gh.Issue) Prompt {
-	user := assemble(iss, iss.Comments, nil, 0, 0)
+	user, timelineOmitted := assemble(iss, iss.Comments, nil, 0, 0, maxTimeline)
 	n := len(iss.Comments)
 	if size(user) <= maxInput {
-		return Prompt{System: systemPrompt, User: user}
+		return Prompt{System: systemPrompt, User: user, TimelineOmitted: timelineOmitted}
 	}
 	// s comments are shown: half from the start, the rest from the end.
 	for s := min(2*kept, n); ; {
 		head := min(s/2, n)
 		tail := min(s-head, n-head)
-		user = assemble(iss, iss.Comments[:head], iss.Comments[n-tail:], n-s, maxInput/2)
+		user, timelineOmitted = assemble(iss, iss.Comments[:head], iss.Comments[n-tail:], n-s, maxInput/2, maxTimeline)
 		if size(user) <= maxInput {
-			return Prompt{System: systemPrompt, User: user, Omitted: n - s}
+			return Prompt{System: systemPrompt, User: user, Omitted: n - s, TimelineOmitted: timelineOmitted}
 		}
 		if s == 0 {
 			break
@@ -79,17 +81,29 @@ func Build(iss *gh.Issue) Prompt {
 			s -= 2
 		}
 	}
+	// No comment fits: the timeline keeps half as many events until the message fits.
+	for limit := maxTimeline / 2; ; {
+		user, timelineOmitted = assemble(iss, nil, nil, n, maxInput/2, limit)
+		if size(user) <= maxInput {
+			return Prompt{System: systemPrompt, User: user, Omitted: n, TimelineOmitted: timelineOmitted}
+		}
+		if limit == 0 {
+			break
+		}
+		limit /= 2
+	}
 	r := []rune(user)
-	return Prompt{System: systemPrompt, User: string(r[:maxInput-1]) + "…", Omitted: n}
+	return Prompt{System: systemPrompt, User: string(r[:maxInput-1]) + "…", Omitted: n, TimelineOmitted: timelineOmitted}
 }
 
 func size(s string) int { return utf8.RuneCountInString(s) }
 
 // assemble lays out the issue, the head comments, an omission marker, and the
-// tail comments. bodyCut caps the issue body in characters. endMarker lets the
-// model tell the issue's text from the comments; copies of it inside
-// third-party text are defused.
-func assemble(iss *gh.Issue, head, tail []gh.Comment, omitted, bodyCut int) string {
+// tail comments. bodyCut caps the issue body in characters. timelineLimit caps
+// the timeline events shown, from each end. endMarker lets the model tell the
+// issue's text from the comments; copies of it inside third-party text are
+// defused. It also returns how many timeline events it left out.
+func assemble(iss *gh.Issue, head, tail []gh.Comment, omitted, bodyCut, timelineLimit int) (string, int) {
 	var b strings.Builder
 	kind := "Issue"
 	if iss.Ref.IsPR {
@@ -150,14 +164,16 @@ func assemble(iss *gh.Issue, head, tail []gh.Comment, omitted, bodyCut int) stri
 	} else {
 		fmt.Fprintf(&b, "\nTimeline (%d):\n", len(events))
 	}
-	// Long timelines keep their first and last entries.
-	show := func(e gh.Event) { fmt.Fprintf(&b, "- %s @%s %s\n", stamp(e.At), defuse(actorName(e.Actor)), describe(e)) }
-	if len(events) > maxTimeline {
-		for _, e := range events[:maxTimeline/2] {
+	// A long timeline keeps its first and last entries, up to timelineLimit.
+	show := func(e gh.Event) {
+		fmt.Fprintf(&b, "- %s @%s %s\n", stamp(e.At), defuse(actorName(e.Actor)), describe(e))
+	}
+	if first := min(timelineLimit, len(events)) / 2; len(events) > timelineLimit {
+		for _, e := range events[:first] {
 			show(e)
 		}
-		fmt.Fprintf(&b, "- [%d timeline events omitted]\n", len(events)-maxTimeline)
-		events = events[len(events)-maxTimeline/2:]
+		fmt.Fprintf(&b, "- [%d timeline events omitted]\n", len(events)-timelineLimit)
+		events = events[len(events)-timelineLimit+first:]
 	}
 	for _, e := range events {
 		show(e)
@@ -165,7 +181,7 @@ func assemble(iss *gh.Issue, head, tail []gh.Comment, omitted, bodyCut int) stri
 	if iss.TimelineTruncated {
 		b.WriteString("- [later timeline events not fetched: GitHub pagination limit reached]\n")
 	}
-	return b.String()
+	return b.String(), max(len(iss.Timeline)-timelineLimit, 0)
 }
 
 const (

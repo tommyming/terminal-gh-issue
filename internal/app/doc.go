@@ -543,6 +543,14 @@ func (m *Model) triageContent() string {
 				shown, len(m.cur.Comments))))
 		}
 	}
+	if n := m.prompt.TimelineOmitted; n > 0 {
+		total := fmt.Sprintf("%d timeline events", len(m.cur.Timeline))
+		if m.cur.TimelineTruncated {
+			total = fmt.Sprintf("%d fetched timeline events", len(m.cur.Timeline))
+		}
+		fmt.Fprintf(&b, "%s\n", styleMeta.Render(fmt.Sprintf("Prompt trimmed: based on %d of %s (middle events omitted).",
+			len(m.cur.Timeline)-n, total)))
+	}
 	b.WriteString("\n")
 	b.WriteString(markdown(m.triageMarkdown(), m.width, m.dark))
 	return b.String()

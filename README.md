@@ -78,7 +78,7 @@ Entering AI Triage or starting with `--mode=ai <url>` sends issue content, comme
 ## Limits and safety
 
 - GitHub requests stop after 20 pages per list (up to 2,000 comments and 2,000 timeline items). When later pages are skipped, both Issue View and AI Triage display a partial-history warning.
-- AI Triage trims long threads to 60,000 characters while keeping early and late comments. It reports omitted comments separately from missing GitHub pages.
+- AI Triage trims long threads to 60,000 characters while keeping early and late comments. Its prompt keeps at most 100 timeline events. It reports omitted comments and events separately from missing GitHub pages.
 - The app strips terminal control sequences from GitHub and model output before rendering.
 - Only `http://` and `https://` links are clickable. In AI Triage, only links present in the fetched issue are clickable.
 

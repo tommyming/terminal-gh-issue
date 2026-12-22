@@ -54,7 +54,7 @@ Keep GitHub Enterprise, PR review threads, inline images, and in-app drag select
 - Allow only HTTP(S) link targets. In AI Triage, link only to URLs present in the fetched issue data.
 - Keep GitHub requests and pagination on the configured API origin. Do not follow provider redirects with credentials or issue content.
 - Keep Issue View independent of provider configuration and network access to an LLM. Entering AI Triage sends issue content to the configured provider, including private content the GitHub token can access.
-- Keep the prompt within 60,000 characters. Preserve both early and late comments when trimming. Show when comments were omitted.
+- Keep the prompt within 60,000 characters and the timeline at 100 events. Preserve early and late comments and events when trimming. Show when comments or timeline events were omitted.
 - Remove `OSC7577_TOKEN` from every child process environment. Never log credentials or the resume token.
 
 ### Rex

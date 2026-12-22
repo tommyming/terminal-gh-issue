@@ -343,6 +343,9 @@ func TestBuild(t *testing.T) {
 	if p.Omitted != 0 {
 		t.Errorf("Omitted = %d", p.Omitted)
 	}
+	if p.TimelineOmitted != 0 {
+		t.Errorf("TimelineOmitted = %d", p.TimelineOmitted)
+	}
 	for _, want := range []string{
 		"Issue: o/r#7 (open), opened by @alice on 2026-11-02 10:00 UTC, labels: bug",
 		"Title: Crash on start", "URL: https://github.com/o/r/issues/7", "Steps:\n1. run it\n--- end of issue ---",
@@ -397,8 +400,43 @@ func TestBuild(t *testing.T) {
 		}
 		p := Build(iss)
 		if p.Omitted != 0 || size(p.User) > maxInput || !strings.Contains(p.User, "@user00 on") ||
-			!strings.Contains(p.User, "[54 timeline events omitted]") || strings.Count(p.User, "@z closed this") != 96 {
-			t.Errorf("Omitted %d, size %d, z-events %d", p.Omitted, size(p.User), strings.Count(p.User, "@z closed this"))
+			!strings.Contains(p.User, "[54 timeline events omitted]") || strings.Count(p.User, "@z closed this") != 96 ||
+			p.TimelineOmitted != 54 {
+			t.Errorf("Omitted %d, size %d, z-events %d, TimelineOmitted %d", p.Omitted, size(p.User), strings.Count(p.User, "@z closed this"), p.TimelineOmitted)
+		}
+	})
+
+	t.Run("timeline past 100 events reports how many were left out", func(t *testing.T) {
+		for _, n := range []int{maxTimeline, maxTimeline + 1} {
+			iss := issue(1)
+			iss.Timeline = nil
+			for range n {
+				iss.Timeline = append(iss.Timeline, gh.Event{Kind: "closed", Actor: "z", At: t0})
+			}
+			p := Build(iss)
+			want := max(n-maxTimeline, 0)
+			if p.TimelineOmitted != want || strings.Contains(p.User, "timeline events omitted]") != (want > 0) {
+				t.Errorf("%d events: TimelineOmitted %d, want %d", n, p.TimelineOmitted, want)
+			}
+		}
+	})
+
+	t.Run("a timeline that does not fit shrinks and the count stays exact", func(t *testing.T) {
+		iss := issue(1)
+		iss.Body = strings.Repeat("y", 25_000)
+		iss.Timeline = nil
+		for i := range 131 {
+			iss.Timeline = append(iss.Timeline, gh.Event{Kind: "cross-referenced", Actor: "x", At: t0,
+				Source: &gh.CrossRef{Repo: "o/other", Number: i, Title: strings.Repeat("t", 400), URL: "https://github.com/o/other/issues/1"}})
+		}
+		p := Build(iss)
+		shown := strings.Count(p.User, "@x cross-referenced")
+		t.Logf("prompt shows %d of 131 events, TimelineOmitted %d, size %d", shown, p.TimelineOmitted, size(p.User))
+		if shown != 131-p.TimelineOmitted || shown == 0 || shown == 131 || size(p.User) > maxInput {
+			t.Errorf("prompt shows %d of 131 events, TimelineOmitted %d, size %d", shown, p.TimelineOmitted, size(p.User))
+		}
+		if !strings.HasSuffix(p.User, "\n") {
+			t.Errorf("prompt was cut mid-line, it ends %q", p.User[len(p.User)-60:])
 		}
 	})
 

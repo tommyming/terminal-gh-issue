@@ -63,8 +63,9 @@ type view struct {
 }
 
 type cachedTriage struct {
-	text    string
-	omitted int
+	text            string
+	omitted         int
+	timelineOmitted int
 }
 
 // Model is the whole application state.
@@ -446,7 +447,7 @@ func (m *Model) show(iss *gh.Issue) {
 	m.prompt, m.unseen = llm.Prompt{}, false
 	if cached, ok := m.triages[cacheKey(m.curKey)]; ok {
 		m.triageState, m.triageText = triageDone, cached.text
-		m.prompt.Omitted = cached.omitted
+		m.prompt.Omitted, m.prompt.TimelineOmitted = cached.omitted, cached.timelineOmitted
 	}
 	m.views, m.sel = [2]view{}, -1
 	m.relayout()
@@ -526,7 +527,7 @@ func (m *Model) finishTriage(err error) (*Model, tea.Cmd) {
 	if err == nil {
 		m.triageState = triageDone
 		m.triageAuthErr = false
-		m.triages[cacheKey(m.curKey)] = cachedTriage{text: m.triageText, omitted: m.prompt.Omitted}
+		m.triages[cacheKey(m.curKey)] = cachedTriage{text: m.triageText, omitted: m.prompt.Omitted, timelineOmitted: m.prompt.TimelineOmitted}
 		m.unseen = m.mode != Triage
 	} else {
 		m.triageMsg = oneLine(gh.Sanitize(err.Error()))
