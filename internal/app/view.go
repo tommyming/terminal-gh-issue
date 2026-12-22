@@ -101,8 +101,8 @@ func (m *Model) viewportLines() []string {
 // Key hints, most important first: on a narrow terminal the footer keeps
 // as many as fit and drops the rest from the end.
 var (
-	hints       = []string{"1/2 mode", "Tab focus", "j↑/k↓", "n/p link", "o open", "y copy URL", "m mouse", "q quit"}
-	triageHints = []string{"1/2 mode", "r rerun", "Tab focus", "j↑/k↓", "n/p link", "o open", "y copy URL", "m mouse", "q quit"}
+	hints       = []string{"1/2 mode", "Tab focus", "j↓/k↑", "n/p link", "o open", "y copy URL", "m mouse", "q quit"}
+	triageHints = []string{"1/2 mode", "r rerun", "Tab focus", "j↓/k↑", "n/p link", "o open", "y copy URL", "m mouse", "q quit"}
 )
 
 // footer shows mode, progress, position, and as many key hints as fit. On a

@@ -111,7 +111,7 @@ The app must never modify local files or write to GitHub, and it should integrat
 
 ### B. Smooth Scroll, Copy & Mouse (Both Modes)
 
-* **Smooth Scroll:** 1-line-per-tick interpolated scrolling (60 FPS tick rate) for mouse wheel and keyboard (`j`/`k`, `Up`/`Down`, `PageUp`/`PageDown`). One wheel tick scrolls 3 lines. Each mode keeps its own scroll position across mode switches and resizes.
+* **Smooth Scroll:** 1-line-per-tick interpolated scrolling (60 FPS tick rate) for mouse wheel and keyboard (`j`/`k`, `Up`/`Down`, `PageUp`/`PageDown`/`Space`, `Home`/`End`). One wheel tick scrolls 3 lines. Each mode keeps its own scroll position across mode switches and resizes.
 * **Keys:**
 
   | Key | Action |
@@ -119,10 +119,11 @@ The app must never modify local files or write to GitHub, and it should integrat
   | `1` / `2` / `t` | Switch mode / toggle mode (viewport focused) |
   | `Tab` / `Shift+Tab` | Toggle focus between the input box and the viewport |
   | `Esc` | Blur the input box; clear the highlighted link |
-  | `j`/`↑`, `k`/`↓` | Scroll up/down one line |
-  | `PgUp`/`PgDn`, `g`/`G` | Page up/down or jump to top/bottom |
+  | `j`/`↓`, `k`/`↑` | Scroll down/up one line, as in vim and less |
+  | `PgUp`/`PgDn`/`Space`, `g`/`Home`, `G`/`End` | Page up/down or jump to top/bottom |
   | `n` / `p` | Next / previous link in the viewport (wraps around); the footer shows its URL |
   | `o` / `Enter` | Open the highlighted link in the system browser |
+  | `Ctrl+U` in input | Clear the URL field |
   | `y` | Copy the issue/PR URL via **OSC 52**; show `Copied!` |
   | `m` | Toggle mouse capture |
   | `r` | Re-run the AI triage (Mode 2 only) |
@@ -265,3 +266,4 @@ Details the first draft left open, resolved with the simplest behavior consisten
 * Native Rex client paste and keyboard selection were verified using Rex's client actions. `pane.paste` put the copied PR URL into the cleared TUI input. With `mouse:off`, Rex Copy Mode selected the title line and copied the exact PR title to the Mac clipboard.
 * The Rex macOS client displayed a blue activity badge on the unfocused `gh-triage-gui-check` tab while the viewer reported `blocked:auth`. The badge disappeared when the same viewer returned to `idle`, confirmed by screenshots with the observer tab selected.
 * Real provider checks are left to the user by decision 7.
+* On 2026-12-22 `j` was changed to scroll down and `k` to scroll up, as in vim and less. `TestDocumentedKeys` in `internal/app/keys_test.go` sends every key in the README and PLAN tables to the model. It fails when a table lists an untested key, omits a tested one, or pairs `j` or `k` with the wrong arrow. It does not read the Action column.

@@ -18,7 +18,7 @@ Use [INSTALL.md](INSTALL.md) for installation. Use [README.md](README.md) for co
 | GitHub access | Use REST GET requests only. Try `GITHUB_TOKEN`, then `gh auth token --hostname github.com`, then anonymous access. Show rate-limit information instead of retrying indefinitely. |
 | AI Triage | Start on first entry or when launched with `--mode=ai <url>`. Stream Markdown from an OpenAI-compatible endpoint, including local Ollama, or from Anthropic. Show a summary, supporting references, and a task list. |
 | AI controls | Cache results in memory per URL. `r` in AI Triage reloads the configuration and reruns the analysis. New URLs entered in the TUI open in Issue View. |
-| Navigation | `1` / `2` / `t` switch modes. Each mode has its own scroll position. The app supports keyboard and wheel scrolling, reflows on resize, and shows a fallback below 40×12. |
+| Navigation | `1` / `2` / `t` switch modes. Each mode has its own scroll position. `j` scrolls down and `k` scrolls up, as in vim and less. The app supports keyboard and wheel scrolling, reflows on resize, and shows a fallback below 40×12. |
 | Links and copy | `n` / `p` select links. `o`, `Enter`, or a captured mouse click opens the selected URL on the host. `m` releases mouse capture for native terminal selection. `y` copies the issue URL. |
 | Rex | OSC 8 marks links, OSC 52 copies the URL, OSC 7501 reports status, and OSC 7577 registers an optional resume command. Rex Copy Mode and paste also work. |
 
@@ -82,6 +82,7 @@ CGO_ENABLED=0 go build -o gh-triage ./cmd/gh-triage
 - Test actual timer commands with `TestProgramTimers`. Tests that inject tick messages cannot detect a broken timer.
 - Force a color profile when the renderer writes to a plain test buffer. Otherwise the renderer may strip OSC 8. In `TestProgramOutput`, use separate key events for copy and quit so the copy command can run.
 - Use `vt10x` to check the painted screen. A terminal renderer writes cell differences, not a full text frame for every change.
+- `TestDocumentedKeys` sends every key in the README and PLAN key tables to the model, then checks that both tables list exactly the tested keys and pair `j` and `k` with the right arrows. It does not read the Action column. Change those tables and that test together when a key changes.
 - For a live smoke test, use a dedicated Rex tab and a public issue or PR. See [the verification notes](PLAN.md#9-implementation-and-verification-notes) before repeating a check.
 
 Live Rex checks cover resize, scrolling, links, clipboard delivery, native paste, Copy Mode, status badges, and relaunch on an isolated server.

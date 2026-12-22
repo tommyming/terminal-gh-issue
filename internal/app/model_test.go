@@ -633,7 +633,7 @@ func TestScrolling(t *testing.T) {
 	if v.max == 0 {
 		t.Fatalf("document should scroll: %d rows", len(v.doc.Rows))
 	}
-	h.send(key("k"))
+	h.send(key("j"))
 	h.send(key("down"))
 	if v.target != 2 || v.pos != 0 {
 		t.Fatalf("target %v, pos %v", v.target, v.pos)
@@ -647,10 +647,10 @@ func TestScrolling(t *testing.T) {
 	if label := h.m.scrollLabel(); label == "all" || label == "0%" {
 		t.Errorf("scroll label %q at pos %v of %v", label, v.pos, v.max)
 	}
-	h.send(key("j"))
+	h.send(key("k"))
 	h.send(tickMsg{})
 	if v.pos != 1 {
-		t.Errorf("j should scroll up one row, got %v", v.pos)
+		t.Errorf("k should scroll up one row, got %v", v.pos)
 	}
 	h.send(key("up"))
 	h.send(tickMsg{})
@@ -690,7 +690,7 @@ func TestScrolling(t *testing.T) {
 	// Scroll positions are per mode: scrolling the triage leaves mode 1 where it is.
 	h.send(key("2"))
 	for range 8 {
-		h.send(key("k"))
+		h.send(key("j"))
 	}
 	tv := &h.m.views[Triage]
 	if tv.target != min(8, tv.max) || tv.target == v.target {
@@ -744,7 +744,7 @@ func TestScrolling(t *testing.T) {
 	hLong.send(key("g"))
 	hLong.send(tickMsg{}) // mid-flight upward jump
 	mid := lv.pos
-	hLong.send(key("k")) // reverse downward
+	hLong.send(key("j")) // reverse downward
 	if lv.target <= mid {
 		t.Errorf("reversing direction during long jump did not rebase from pos: pos=%v target=%v", mid, lv.target)
 	}

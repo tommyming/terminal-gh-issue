@@ -304,9 +304,9 @@ func (m *Model) key(k tea.KeyPressMsg) (*Model, tea.Cmd) {
 		return m, m.setMode(Triage)
 	case "t":
 		return m, m.setMode(Triage - m.mode)
-	case "k", "down":
+	case "j", "down":
 		m.scrollBy(1)
-	case "j", "up":
+	case "k", "up":
 		m.scrollBy(-1)
 	case "pgdown", "space":
 		m.scrollBy(max(m.viewportHeight()-2, 1))

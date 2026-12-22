@@ -40,16 +40,18 @@ rex run -- gh-triage https://github.com/charmbracelet/bubbletea/pull/1845
 
 Put the installed binary on the Rex host's `PATH`. Run `gh-triage` without a URL to paste a URL inside the app. The input accepts URLs without a scheme (such as `github.com/owner/repo/issues/123`), pull request subpaths (`/files`, `/commits`, `/checks`), and bracketed paste. Issue View does not require LLM configuration. GitHub authentication is optional. The app checks `GITHUB_TOKEN` first, then `gh auth token --hostname github.com`, and then uses anonymous access.
 
+While the URL input has focus, most keys type into the field. The rows that also work there say so.
+
 | Keys | Action |
 | --- | --- |
 | `Tab`, `Shift+Tab`, `Esc` | Switch focus, leave the URL input, or clear link selection |
 | `Enter`, `Ctrl+U` in input | Load the URL or clear the field |
 | `1`, `2`, `t` | Open Issue View, open AI Triage, or toggle modes |
-| `j` / `↑`, `k` / `↓` | Scroll up or down one line |
-| `PgUp` / `PgDn` / `Space`, `g` / `Home`, `G` / `End` | Scroll one page up or down, or jump to top or bottom |
+| `j` / `↓`, `k` / `↑` | Scroll down or up one line |
+| `PgUp`, `PgDn` or `Space`, `g` or `Home`, `G` or `End` | Scroll one page up, one page down, or jump to the top or the bottom |
 | `n` / `p`, `o` or `Enter` in content | Select the next or previous link, or open the selected link |
 | `m`, `y` | Toggle mouse capture or copy the issue URL |
-| `r`, `q`, `Ctrl+C` | Rerun AI Triage or quit |
+| `r`, `q`, `Ctrl+C` | Rerun AI Triage or quit. `Ctrl+C` also quits from the input |
 
 When mouse capture is on, the mouse wheel scrolls the view. Clicks open links in the host's system browser. On a remote or headless host, press `m` to disable mouse capture. When mouse capture is off, use the terminal client's OSC 8 links, Rex's native selection, or Copy Mode (`Shift+Cmd+C` on macOS). Press `y` to send an OSC 52 clipboard write. Whether the clipboard receives the text depends on the terminal settings.
 
