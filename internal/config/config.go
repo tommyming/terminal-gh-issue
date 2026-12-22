@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -72,18 +73,47 @@ func Load() (Config, error) {
 }
 
 // IsLoopbackURL reports whether rawURL is an http(s) URL pointing at a
-// loopback host (localhost, 127.0.0.0/8, ::1).
+// loopback host: localhost or a name under it, with or without a trailing
+// dot, 127.0.0.0/8, or ::1, in any spelling a system resolver accepts.
 func IsLoopbackURL(rawURL string) bool {
 	u, err := url.Parse(rawURL)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return false
 	}
-	host := u.Hostname()
-	if strings.EqualFold(host, "localhost") {
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if ip := net.ParseIP(host); ip != nil {
+		return ip.IsLoopback()
+	}
+	// RFC 6761 has names under localhost resolve to the loopback address.
+	if host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return true
 	}
-	ip := net.ParseIP(host)
-	return ip != nil && ip.IsLoopback()
+	return shorthandLoopback(host)
+}
+
+// shorthandLoopback reports whether host writes a 127.0.0.0/8 address in a
+// form net.ParseIP rejects and system resolvers accept, such as "127.1",
+// "0x7f000001", or "2130706433".
+func shorthandLoopback(host string) bool {
+	parts := strings.Split(host, ".")
+	if len(parts) > 4 {
+		return false
+	}
+	var n []uint64
+	for _, p := range parts {
+		v, err := strconv.ParseUint(p, 0, 32) // base 0 reads 0x, octal, and decimal
+		if err != nil {
+			v, err = strconv.ParseUint(p, 10, 32) // some resolvers read a leading zero as decimal
+		}
+		if err != nil || strings.Contains(p, "_") {
+			return false
+		}
+		n = append(n, v)
+	}
+	if len(n) == 1 {
+		return n[0]>>24 == 127 // 2130706433 is 127.0.0.1, and 127 is 0.0.0.127
+	}
+	return n[0] == 127 // every other form starts with the first octet
 }
 
 // keyEnv names the conventional variable holding each provider's API key.

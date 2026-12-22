@@ -80,6 +80,33 @@ func TestLoad(t *testing.T) {
 		}
 	})
 
+	t.Run("OPENAI_API_KEY stays away from a loopback endpoint however it is spelled", func(t *testing.T) {
+		t.Setenv("OPENAI_API_KEY", "key-from-openai-env")
+		if err := os.MkdirAll(Dir(), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		for _, base := range []string{
+			"http://localhost:11434/v1", "http://LOCALHOST:11434/v1", "http://localhost.:11434/v1",
+			"http://api.localhost:11434/v1", "http://127.0.0.1:11434/v1", "http://127.5.4.3:11434/v1",
+			"http://127.1:11434/v1", "http://0x7f000001:11434/v1", "http://[::1]:11434/v1",
+		} {
+			if err := os.WriteFile(path, []byte("[llm]\nprovider = \"openai\"\nbase_url = \""+base+"\"\nmodel = \"m\"\n"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			cfg, err := Load()
+			if err != nil || cfg.LLM.APIKey != "" {
+				t.Errorf("%s: OPENAI_API_KEY was forwarded: got %+v, %v", base, cfg.LLM, err)
+			}
+		}
+		// A remote endpoint still receives it.
+		if err := os.WriteFile(path, []byte("[llm]\nprovider = \"openai\"\nbase_url = \"https://api.openai.com/v1\"\nmodel = \"m\"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if cfg, err := Load(); err != nil || cfg.LLM.APIKey != "key-from-openai-env" {
+			t.Errorf("remote endpoint: got %+v, %v", cfg.LLM, err)
+		}
+	})
+
 	t.Run("switching from anthropic file to openai drops anthropic key", func(t *testing.T) {
 		if err := os.MkdirAll(Dir(), 0o755); err != nil {
 			t.Fatal(err)
@@ -108,4 +135,40 @@ func TestLoad(t *testing.T) {
 			t.Fatalf("got %v", err)
 		}
 	})
+}
+
+func TestIsLoopbackURL(t *testing.T) {
+	cases := map[string]bool{
+		"http://localhost:11434/v1":          true,
+		"http://LOCALHOST:11434/v1":          true,
+		"http://localhost.:11434/v1":         true, // the fully qualified spelling
+		"http://api.localhost:11434/v1":      true, // RFC 6761 resolves names under localhost to the loopback address
+		"http://API.localhost.:11434/v1":     true,
+		"https://localhost/v1":               true,
+		"http://127.0.0.1:11434/v1":          true,
+		"http://127.5.4.3:11434/v1":          true, // the whole 127.0.0.0/8 range
+		"http://127.1:11434/v1":              true, // spellings net.ParseIP rejects and the system resolver accepts
+		"http://127.0.1:11434/v1":            true,
+		"http://0x7f000001:11434/v1":         true,
+		"http://2130706433:11434/v1":         true,
+		"http://0177.0.0.1:11434/v1":         true, // octal 127 where the resolver reads it that way
+		"http://[::1]:11434/v1":              true,
+		"http://[::ffff:127.0.0.1]:11434/v1": true,
+		"http://example.com/v1":              false,
+		"http://localhost.evil.example/v1":   false,
+		"http://localhost@evil.example/v1":   false,
+		"http://127:11434/v1":                false, // 0.0.0.127
+		"http://2130706432:11434/v1":         true,  // 127.0.0.0
+		"http://2147483648:11434/v1":         false, // 128.0.0.0
+		"http://1_27.0.0.1:11434/v1":         false,
+		"http://0.0.0.0:11434/v1":            false,
+		"ftp://localhost/v1":                 false,
+		"localhost:11434/v1":                 false, // url.Parse reads localhost as the scheme
+		"":                                   false,
+	}
+	for raw, want := range cases {
+		if got := IsLoopbackURL(raw); got != want {
+			t.Errorf("IsLoopbackURL(%q) = %v, want %v", raw, got, want)
+		}
+	}
 }

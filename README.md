@@ -67,7 +67,7 @@ model = "llama3.2"  # use a model already installed on this Ollama host
 ```
 
 - For an OpenAI-compatible service, set `base_url` and `model`, and export `LLM_API_KEY` or `OPENAI_API_KEY`.
-- Local loopback OpenAI-compatible endpoints (`localhost`, `127.0.0.1`, `::1`) require no API key and never receive `OPENAI_API_KEY` from the environment.
+- Local loopback OpenAI-compatible endpoints, such as `localhost`, `127.0.0.1`, and `::1`, require no API key. The app never sends `OPENAI_API_KEY` from the environment to them. An explicit `LLM_API_KEY` or `api_key` is still sent. Without `base_url`, the endpoint is `http://localhost:11434/v1`, and AI Triage refuses to start while an API key is set.
 - For Anthropic, set `provider = "anthropic"` and `model`, omit `base_url`, and export `ANTHROPIC_API_KEY`.
 - To override file settings, set `LLM_PROVIDER`, `LLM_BASE_URL`, or `LLM_MODEL` in the environment.
 
